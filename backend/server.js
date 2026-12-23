@@ -4294,10 +4294,16 @@ const globalUpdateInterval = setInterval(async () => {
             curState.pullbackPeAlert = false;
         }
 
-        // Automatic Sideways / Chop Gate: block new Pullback / Crossover / Trend Rider / 5EMA-trend entries
-        // (Mean-reversion 5EMA setups are intentionally exempt).
+        // Automatic Sideways / Chop Gate:
+        // - weakTrend (Low ADX + Low ER) blocks Pullback, Crossover, Trend Rider, and 5EMA-trend.
+        // - tangledChop (EMA9≈EMA21 + Low ER6) does NOT block a fresh Crossover,
+        //   because by definition EMA9 and EMA21 cross near zero spread.
         if (open && regime.isSideways) {
-            signal = "WAIT";
+            const isFreshCross = signal.includes("Cross") || signal.includes("Reversal");
+            const blockSignal = !(isFreshCross && regime.reason === "EMA Tangle Chop");
+            if (blockSignal) {
+                signal = "WAIT";
+            }
             signalGainz = "WAIT";
             if (signal5ema !== "WAIT" && !signal5ema.includes("Reversion")) {
                 signal5ema = "WAIT";
