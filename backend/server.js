@@ -3511,10 +3511,12 @@ function detectSidewaysMarket(prices, candles) {
     const er10 = calculateEfficiencyRatio(prices, 10);
     const adx = calculateADX(candles, 14);
 
-    // Block only when trend is weak AND short-term follow-through is absent,
-    // so genuine breakouts (ER6 >= 0.45) are still allowed through promptly.
-    const weakTrend = adx < 19 && er6 < 0.45 && er10 < 0.35;
-    const tangledChop = emaSpreadAtr < 0.25 && er6 < 0.40;
+    // Block sideways / choppy regimes strictly:
+    // - ADX < 20 means no real trend strength
+    // - ADX < 23 with low 10-bar efficiency means choppy drift
+    // - Tight EMA9/EMA21 spread with low 6-bar efficiency means tangled EMAs
+    const weakTrend = adx < 20 || (adx < 23 && er10 < 0.38);
+    const tangledChop = emaSpreadAtr < 0.30 && er6 < 0.45;
 
     if (weakTrend) {
         return { isSideways: true, reason: "Low ADX/ER Chop", adx, er6, er10, emaSpreadAtr };
@@ -3603,32 +3605,27 @@ function generateSignal(rsi, prices, symbol) {
     const prevEma21 = calculateEMA(prevPrices, 21);
     const prevEma50 = calculateEMA(prevPrices, 50);
     
-    // Flat Market Filter disabled to enter crossovers early. Trusting frontend dynamic regime switcher.
-    const isFlatMarket = false; 
-    
-    // Pure crossover execution (no 50 EMA lag filter) for early entry
-    const isBullishTrend = true;
-    const isBearishTrend = true;
+    // Enforce 50 EMA trend alignment for normal crossover entries to avoid counter-trend chop
+    const isBullishTrend = ema9 > ema50 && ema21 > ema50;
+    const isBearishTrend = ema9 < ema50 && ema21 < ema50;
 
     const isFreshBullishCross = (prevEma9 <= prevEma21) && (ema9 > ema21);
     const isFreshBearishCross = (prevEma9 >= prevEma21) && (ema9 < ema21);
     
-    // 1. Extreme Reversals (Requires a fresh crossover in the oversold/overbought zone)
-    if (rsi < 38 && isFreshBullishCross) {
+    // 1. Extreme Reversals (Requires a fresh crossover in deep oversold/overbought zone)
+    if (rsi < 30 && isFreshBullishCross) {
         return "STRONG BUY (Oversold Reversal)";
     }
-    if (rsi > 62 && isFreshBearishCross) {
+    if (rsi > 70 && isFreshBearishCross) {
         return "STRONG SELL (Overbought Reversal)";
     }
     
-    // 2. Trend-Following Crosses (Optimized RSI bounds for early entry)
-    if (!isFlatMarket) {
-        if (isBullishTrend && rsi >= 38 && isFreshBullishCross) {
-            return "BUY (Bullish Trend Cross)";
-        }
-        if (isBearishTrend && rsi <= 62 && isFreshBearishCross) {
-            return "SELL (Bearish Trend Cross)";
-        }
+    // 2. Trend-Following Crosses (Must align with 50 EMA major trend)
+    if (isBullishTrend && rsi >= 48 && rsi <= 72 && isFreshBullishCross) {
+        return "BUY (Bullish Trend Cross)";
+    }
+    if (isBearishTrend && rsi <= 52 && rsi >= 28 && isFreshBearishCross) {
+        return "SELL (Bearish Trend Cross)";
     }
     
     return "WAIT";
@@ -4203,13 +4200,14 @@ const globalUpdateInterval = setInterval(async () => {
                     const trendBearish = ema9 < ema21;
 
                     if (symbol === "SENSEX") {
+                        const sensexSlBuffer = Math.round(price * 0.0004); // ~33 pts on 83,000 instead of 5 pts
                         if (trendBullish && lastCandle.low <= ema5 && lastCandle.close > ema5) {
                             curState.pullbackCeAlert = true;
-                            curState.pullbackCeSl = lastCandle.low - 5;
+                            curState.pullbackCeSl = lastCandle.low - sensexSlBuffer;
                             curState.pullbackHigh = lastCandle.high;
                         } else if (trendBearish && lastCandle.high >= ema5 && lastCandle.close < ema5) {
                             curState.pullbackPeAlert = true;
-                            curState.pullbackPeSl = lastCandle.high + 5;
+                            curState.pullbackPeSl = lastCandle.high + sensexSlBuffer;
                             curState.pullbackLow = lastCandle.low;
                         }
                     }
@@ -4295,19 +4293,11 @@ const globalUpdateInterval = setInterval(async () => {
         }
 
         // Automatic Sideways / Chop Gate:
-        // - weakTrend (Low ADX + Low ER) blocks Pullback, Crossover, Trend Rider, and 5EMA-trend.
-        // - tangledChop (EMA9≈EMA21 + Low ER6) does NOT block a fresh Crossover,
-        //   because by definition EMA9 and EMA21 cross near zero spread.
+        // Block ALL directional entry signals when market is sideways/choppy.
         if (open && regime.isSideways) {
-            const isFreshCross = signal.includes("Cross") || signal.includes("Reversal");
-            const blockSignal = !(isFreshCross && regime.reason === "EMA Tangle Chop");
-            if (blockSignal) {
-                signal = "WAIT";
-            }
+            signal = "WAIT";
             signalGainz = "WAIT";
-            if (signal5ema !== "WAIT" && !signal5ema.includes("Reversion")) {
-                signal5ema = "WAIT";
-            }
+            signal5ema = "WAIT";
         }
 
         curState.lastRsi = rsi;

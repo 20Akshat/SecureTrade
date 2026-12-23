@@ -1344,6 +1344,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   setBotNotification(null);
                   b.lastTradedSymbol = getIndexAndDirection(t.symbol);
                   b.lastExitTime = Date.now();
+                  b.lastTradeWasLoss = pnlPercent < 0;
 
                   // Send SMS Notification Alert on exit
                   const exitMessage = `✅ [SecureTrade Alert] ${isTarget ? "🎯 Target" : "🚨 Stop-Loss"} Hit! Closed ${t.symbol} @ Suggested price ₹${currentPremium.toFixed(2)} (${pnlPercent >= 0 ? "+" : ""}${pnlPercent.toFixed(1)}% P&L).`;
@@ -1367,90 +1368,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   
                   setTimeout(() => { b.cooldown = false; }, 30000);
                 } else {
-                  if (!b.waitingForUser && !b.cooldown) {
-                    let posStrategy: "crossover" | "5ema" | "gainz" = "crossover";
-                    if (b.strategyMode === "auto") {
-                      const targetMult = posActive.targetMultiplier ?? 1.8;
-                      if (targetMult <= 1.8) posStrategy = "5ema";
-                      else posStrategy = "crossover";
-                    } else {
-                      posStrategy = b.strategyMode as any;
-                    }
-
-                    const isMAStrongSell = posStrategy === "5ema"
-                      ? (posActive.signal5ema || "").includes("SELL")
-                      : (posStrategy === "gainz"
-                         ? (posActive.signalGainz || "").includes("SELL")
-                         : posActive.signal.includes("SELL"));
-
-                    const isMAStrongBuy = posStrategy === "5ema"
-                      ? (posActive.signal5ema || "").includes("BUY")
-                      : (posStrategy === "gainz"
-                         ? (posActive.signalGainz || "").includes("BUY")
-                         : posActive.signal.includes("BUY"));
-                    
-                    const activeSignalLabel = posStrategy === "5ema"
-                      ? posActive.signal5ema
-                      : (posStrategy === "gainz" ? posActive.signalGainz : posActive.signal);
-                    
-                                         if (isCall) {
-                       const has21EmaSupport = posSpot > (posActive.ema21 || posSpot);
-                       // Suggest average if price is pulling back but still supported by 21 EMA or oversold (RSI < 38)
-                       if ((posRsi < 38 || isMAStrongBuy || has21EmaSupport) && pnlPercent < -6 && elapsedSeconds > 25 && !t.hasRecommendedAveraging) {
-                         const avgCost = currentPremium * posConfig.lotSize;
-                         if (balanceRef.current < avgCost) {
-                           console.log("Insufficient funds to average normal trade");
-                         } else {
-                           b.waitingForUser = true;
-                           if (t.id === 1) b.hasRecommendedAveraging = true;
-                           else b.hasRecommendedAveraging2 = true;
- 
-                           setBotNotification({
-                             id: Date.now().toString(),
-                             symbol: t.symbol,
-                             type: "CE",
-                             strike,
-                             premium: currentPremium,
-                             action: "BUY_MORE",
-                             lots: t.id === 1 ? b.maxLots : b.maxLots2, // Send original lots
-                             reason: `📈 Market pullback detected but 21 EMA support is holding strong at ₹${posSpot.toFixed(0)} (RSI: ${posRsi.toFixed(1)}). Suggesting BUY MORE (Average) to lower entry cost and maximize profit.`,
-                             timestamp: new Date()
-                           });
-                           setBotStatus(`🔔 Recommendation: Average Position! Buy more ${t.symbol}`);
-                           showBrowserNotification("SecureTrade: Averaging Suggestion! 📈", `Suggesting average for ${t.symbol} @ ₹${currentPremium.toFixed(2)}`);
-                           playVoiceAlert("Average trade! Average trade!");
-                         }
-                       }
-                     } else {
-                       const has21EmaResistance = posSpot < (posActive.ema21 || posSpot);
-                       // Suggest average if price is bouncing but still below 21 EMA resistance or overbought (RSI > 62)
-                       if ((posRsi > 62 || isMAStrongSell || has21EmaResistance) && pnlPercent < -6 && elapsedSeconds > 25 && !t.hasRecommendedAveraging) {
-                         const avgCost = currentPremium * posConfig.lotSize;
-                         if (balanceRef.current < avgCost) {
-                           console.log("Insufficient funds to average normal trade");
-                         } else {
-                           b.waitingForUser = true;
-                           if (t.id === 1) b.hasRecommendedAveraging = true;
-                           else b.hasRecommendedAveraging2 = true;
- 
-                           setBotNotification({
-                             id: Date.now().toString(),
-                             symbol: t.symbol,
-                             type: "PE",
-                             strike,
-                             premium: currentPremium,
-                             action: "BUY_MORE",
-                             lots: t.id === 1 ? b.maxLots : b.maxLots2, // Send original lots
-                             reason: `📉 Market bounce detected but 21 EMA resistance is holding strong at ₹${posSpot.toFixed(0)} (RSI: ${posRsi.toFixed(1)}). Suggesting BUY MORE (Average) to lower entry cost and maximize profit.`,
-                             timestamp: new Date()
-                           });
-                           setBotStatus(`🔔 Recommendation: Average Position! Buy more ${t.symbol}`);
-                           showBrowserNotification("SecureTrade: Averaging Suggestion! 📉", `Suggesting average for ${t.symbol} @ ₹${currentPremium.toFixed(2)}`);
-                           playVoiceAlert("Average trade! Average trade!");
-                         }
-                       }
-                     }
-                  }
+                  // Averaging down (BUY_MORE) on losing options is disabled to prevent 2x drawdown in choppy/volatile swings.
                 }
               }
             }
@@ -1628,6 +1546,11 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               const activeSymbolData = formatted[symToScan];
               if (!activeSymbolData || !activeSymbolData.price) continue;
 
+              // Strictly skip all new entries when market regime is sideways/choppy
+              if (activeSymbolData.isSideways) {
+                continue;
+              }
+
               const spot = activeSymbolData.price;
               const rsi = activeSymbolData.rsi;
               const config = SYMBOL_CONFIG[symToScan] || SYMBOL_CONFIG.NIFTY50;
@@ -1778,6 +1701,11 @@ export function MarketProvider({ children }: { children: ReactNode }) {
 
               const activeSymbolData = formatted[symToScan];
               if (!activeSymbolData || !activeSymbolData.price) continue;
+
+              // Strictly skip all new entries when market regime is sideways/choppy
+              if (activeSymbolData.isSideways) {
+                continue;
+              }
 
               const spot = activeSymbolData.price;
               const rsi = activeSymbolData.rsi;
@@ -1951,6 +1879,9 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                             updateBalanceRef.current(exitData2.newBalance);
                             
                             const pnl2 = ((exitPremium2 - savedEntryPrice2) / savedEntryPrice2) * 100;
+                            b.lastTradedSymbol = getIndexAndDirection(savedEntrySymbol2);
+                            b.lastExitTime = Date.now();
+                            b.lastTradeWasLoss = pnl2 < 0;
                             const earlyExitMessage2 = `⚠️ [SecureTrade Alert] Early Reversal Exit! Closed ${savedEntrySymbol2} @ Suggested price ₹${exitPremium2.toFixed(2)} (${pnl2 >= 0 ? "+" : ""}${pnl2.toFixed(1)}% P&L) due to trend shift.`;
                             fetch("https://securetrade-n3qh.onrender.com/api/send-sms", {
                               method: "POST",
@@ -2041,6 +1972,9 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                             updateBalanceRef.current(exitData.newBalance);
                             
                             const pnl = ((exitPremium - savedEntryPrice) / savedEntryPrice) * 100;
+                            b.lastTradedSymbol = getIndexAndDirection(savedEntrySymbol);
+                            b.lastExitTime = Date.now();
+                            b.lastTradeWasLoss = pnl < 0;
                             const earlyExitMessage = `⚠️ [SecureTrade Alert] Early Reversal Exit! Closed ${savedEntrySymbol} @ Suggested price ₹${exitPremium.toFixed(2)} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(1)}% P&L) due to trend shift.`;
                             fetch("https://securetrade-n3qh.onrender.com/api/send-sms", {
                               method: "POST",
@@ -2149,11 +2083,11 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 const targetMult = activeSymbolData.targetMultiplier || 1.8;
                 const slMult = activeSymbolData.slMultiplier || 1.2;
 
-                const targetPointsMap: Record<string, number> = { NIFTY50: 22, BANKNIFTY: 52, SENSEX: 45 };
-                const slPointsMap: Record<string, number> = { NIFTY50: 12, BANKNIFTY: 28, SENSEX: 22 };
+                const targetPointsMap: Record<string, number> = { NIFTY50: 25, BANKNIFTY: 60, SENSEX: 110 };
+                const slPointsMap: Record<string, number> = { NIFTY50: 14, BANKNIFTY: 32, SENSEX: 50 };
                 
-                let targetIdxPoints = targetPointsMap[symToScan] || 22;
-                const slIdxPoints = slPointsMap[symToScan] || 12;
+                let targetIdxPoints = targetPointsMap[symToScan] || 25;
+                const slIdxPoints = slPointsMap[symToScan] || 14;
 
                 // If it is a Sure Trade, we increase target points by 1.6x to capture a larger move
                 if (isHighConfidence) {
@@ -2164,9 +2098,9 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 const optTargetPoints = targetIdxPoints * delta;
                 const optSlPoints = slIdxPoints * delta;
 
-                const atrSlOptionPct = Math.max(6, Math.min(15, (optSlPoints / premium) * 100));
-                // Cap increased to 55% for Sure Trades instead of 35%
-                const atrTargetOptionPct = Math.max(8, Math.min(isHighConfidence ? 55 : 35, (optTargetPoints / premium) * 100));
+                const atrSlOptionPct = Math.max(10, Math.min(20, (optSlPoints / premium) * 100));
+                // Cap increased to 55% for Sure Trades instead of 40%
+                const atrTargetOptionPct = Math.max(15, Math.min(isHighConfidence ? 55 : 40, (optTargetPoints / premium) * 100));
 
                 let serverSlPct = activeSymbolData.slPct5ema || 15;
                 let serverTargetPct = activeSymbolData.targetPct5ema || 45;
