@@ -21,6 +21,12 @@ interface MarketData {
   signalMorning?: string;
   targetPctMorning?: number;
   slPctMorning?: number;
+  isSideways?: boolean;
+  regimeReason?: string;
+  adx?: number;
+  er6?: number;
+  er10?: number;
+  emaSpreadAtr?: number;
 }
 
 export interface BotNotification {
@@ -1077,6 +1083,12 @@ export function MarketProvider({ children }: { children: ReactNode }) {
             signalMorning: raw[sym].signalMorning || "WAIT",
             targetPctMorning: raw[sym].targetPctMorning ? parseFloat(raw[sym].targetPctMorning) : undefined,
             slPctMorning: raw[sym].slPctMorning ? parseFloat(raw[sym].slPctMorning) : undefined,
+            isSideways: Boolean(raw[sym].isSideways),
+            regimeReason: raw[sym].regimeReason || undefined,
+            adx: raw[sym].adx !== undefined ? parseFloat(raw[sym].adx) : undefined,
+            er6: raw[sym].er6 !== undefined ? parseFloat(raw[sym].er6) : undefined,
+            er10: raw[sym].er10 !== undefined ? parseFloat(raw[sym].er10) : undefined,
+            emaSpreadAtr: raw[sym].emaSpreadAtr !== undefined ? parseFloat(raw[sym].emaSpreadAtr) : undefined,
           };
           if (raw[sym].isMarketOpen !== undefined) {
             openStatus = raw[sym].isMarketOpen;
@@ -1643,6 +1655,10 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               const isZHTime = isTargetExpiryDay && timeVal >= 1230;
 
               if (isZHTime) {
+                // Skip Zero-Hero in sideways/choppy regime (theta melts expiry options fast)
+                if (activeSymbolData.isSideways) {
+                  continue;
+                }
                 const ema9 = activeSymbolData.ema9;
                 const ema21 = activeSymbolData.ema21;
                 const prevEma9 = activeSymbolData.prevEma9;
@@ -2314,8 +2330,12 @@ export function MarketProvider({ children }: { children: ReactNode }) {
             }
           } else {
             const activeSymbolData = formatted[b.symbol];
-            if (activeSymbolData) {
-              setBotStatus(`🔍 Scanning NIFTY/BANKNIFTY/SENSEX | ${b.symbol.replace("NIFTY50", "NIFTY")} RSI: ${activeSymbolData.rsi.toFixed(1)}`);
+            const scanSyms = b.enabledSymbols || ["NIFTY50", "SENSEX"];
+            const allSideways = scanSyms.length > 0 && scanSyms.every(s => formatted[s]?.isSideways);
+            if (allSideways && activeSymbolData) {
+              setBotStatus(`⏸️ Sideways Market (${b.symbol.replace("NIFTY50", "NIFTY")} ADX: ${activeSymbolData.adx?.toFixed(1) ?? "--"} | ${activeSymbolData.regimeReason || "Chop"}) — Trade paused`);
+            } else if (activeSymbolData) {
+              setBotStatus(`🔍 Scanning NIFTY/BANKNIFTY/SENSEX | ${b.symbol.replace("NIFTY50", "NIFTY")} RSI: ${activeSymbolData.rsi.toFixed(1)} | ADX: ${activeSymbolData.adx?.toFixed(1) ?? "--"}`);
             }
           }
         }

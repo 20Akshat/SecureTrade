@@ -741,12 +741,12 @@ export default function ChatBot() {
         return `🕒 **Market Closed Hai Abhi!**\n\nLive market band hone par fresh intraday trade suggest nahi kar raha. Last snapshot (${activeSym.replace("NIFTY50", "NIFTY")}): ₹${nPrice.toLocaleString("en-IN")} | RSI **${rsi.toFixed(1)}**.\nNext expiry: **${info.label}**.`;
       }
 
-      if (direction === "WAIT" || (targetMultiplier <= 1.3 && liveSignal === "WAIT")) {
-        return `⚖️ **NO CLEAR TRADE RIGHT NOW (${activeSym.replace("NIFTY50", "NIFTY")})**\n\n` +
-          `- **Spot:** ₹${nPrice.toLocaleString("en-IN")} | **RSI:** ${rsi.toFixed(1)}\n` +
+      if (direction === "WAIT" || (data.isSideways && liveSignal === "WAIT")) {
+        return `⚖️ **NO TRADE — ${data.isSideways ? `Sideways Market (${data.regimeReason || "Chop"})` : "Setup Clear Nahi Hai"} (${activeSym.replace("NIFTY50", "NIFTY")})**\n\n` +
+          `- **Spot:** ₹${nPrice.toLocaleString("en-IN")} | **RSI:** ${rsi.toFixed(1)} | **ADX:** ${data.adx?.toFixed(1) ?? "--"} | **ER6:** ${data.er6?.toFixed(2) ?? "--"}\n` +
           `- **EMA9 / EMA21:** ${ema9 ? ema9.toFixed(1) : "--"} / ${ema21 ? ema21.toFixed(1) : "--"}\n` +
           `- **Bot Signals:** Pullback \`${sigG}\` | Trend/Cross \`${sigT}\` | 5EMA \`${sig5}\`\n\n` +
-          `👉 Market sideways ya RSI extreme zone me hai. **Wait karo** jab tak clean Pullback ya Trend Rider breakout signal na mile — force trade me Theta decay aur SL hit hone ka risk high hota hai.`;
+          `👉 **Bot ne entry auto-pause rakhi hai.** Jab tak clean trend/breakout (ADX ≥ 19 ya ER6 ≥ 0.45) na aaye, trade mat lo — sideways me Theta decay aur SL hit ka risk high hota hai.`;
       }
 
       const symbolSuggest = `${activeSym.replace("NIFTY50", "NIFTY")} ${info.label} ${atmStrike} ${direction}`;
@@ -796,18 +796,19 @@ export default function ChatBot() {
         const sigM = data.signalMorning || "WAIT";
         const emaSpread = (ema9 && ema21) ? Math.abs(ema9 - ema21) : 0;
 
-        reply += `- **Spot:** ₹${data.price.toLocaleString("en-IN")} | **RSI:** ${rsi.toFixed(1)} | **EMA9/21:** ${ema9?.toFixed(1) ?? "--"}/${ema21?.toFixed(1) ?? "--"}\n`;
+        reply += `- **Spot:** ₹${data.price.toLocaleString("en-IN")} | **RSI:** ${rsi.toFixed(1)} | **ADX:** ${data.adx?.toFixed(1) ?? "--"} | **ER6:** ${data.er6?.toFixed(2) ?? "--"} | **EMA9/21:** ${ema9?.toFixed(1) ?? "--"}/${ema21?.toFixed(1) ?? "--"}\n`;
+        reply += `- **Regime:** **${data.isSideways ? `⏸️ SIDEWAYS (${data.regimeReason || "Chop"})` : "🟢 TRENDING"}**\n`;
         reply += `- **Live Signals:** Pullback \`${sigG}\` | Trend/Cross \`${sigT}\` | Morning \`${sigM}\`\n\n`;
 
-        if (info.isTodayExpiry && info.istTimeVal >= 1230) {
+        if (info.isTodayExpiry && info.istTimeVal >= 1230 && !data.isSideways) {
           reply += `👉 **Best Strategy Now: ⚡ AUTO + ZERO-HERO (${info.label} Expiry Afternoon)**\n`;
           reply += `- Regular trend moves ke liye **AUTO** mode on rakho, aur 12:30 PM ke baad small risk se **Zero-Hero** enable kar sakte ho (EMA9/21 + RSI >52/<48).`;
         } else if (info.istTimeVal >= 915 && info.istTimeVal <= 1000) {
           reply += `👉 **Best Strategy Now: 🌅 AUTO (Morning ORB Active)**\n`;
           reply += `- 9:15–10:00 AM window me **AUTO** automatically 1-min opening range breakout scan karta hai. Fast momentum milta hai, SL tight rakho.`;
-        } else if (targetMultiplier <= 1.3 && emaSpread < (activeSym === "NIFTY50" ? 15 : 40)) {
-          reply += `👉 **Market Regime: Sideways / Choppy ⚖️**\n`;
-          reply += `- **Recommendation:** Abhi force trade avoid karo. Agar bot chalana hai to **AUTO** (strict RSI 28–72 guard ke saath) rakho aur tight SL lagao. Linear move aane par **Trend Rider Breakout** trigger pakad lega.`;
+        } else if (data.isSideways) {
+          reply += `👉 **Recommendation: ⏸️ ABHI TRADE AVOID KARO (Auto Sideways Guard ON)**\n`;
+          reply += `- Bot khud sideways market (${data.regimeReason || "Low ADX/ER Chop"}) detect karke Pullback/Crossover/Trend Rider/Zero-Hero new entries pause kar raha hai taaki Theta aur fakeout loss na ho. Clear breakout aate hi bot automatic resume karega.`;
         } else if (targetMultiplier >= 2.2 || (rsi > 58 || rsi < 42)) {
           reply += `👉 **Best Strategy Now: 🚀 AUTO (Pullback + Trend Rider)**\n`;
           reply += `- **Why?** Strong directional move me sirf **Pullback (` + "`GAINZ`" + `)** kabhi-kabhi retest wait karte hue miss ho sakta hai. **AUTO** mode Pullback bhi pakdega **aur** linear run me **Trend Rider Breakout / EMA Cross** se entry de dega.`;

@@ -3448,6 +3448,83 @@ function calculateATR(candles, period = 14) {
     return trs.reduce((a, b) => a + b, 0) / trs.length;
 }
 
+// Kaufman Efficiency Ratio (0 = pure sideways chop, 1 = straight linear trend)
+function calculateEfficiencyRatio(prices, period = 10) {
+    if (!prices || prices.length < period + 1) return 0.5;
+    const change = Math.abs(prices[prices.length - 1] - prices[prices.length - 1 - period]);
+    let volatility = 0;
+    for (let i = prices.length - period; i < prices.length; i++) {
+        volatility += Math.abs(prices[i] - prices[i - 1]);
+    }
+    if (volatility === 0) return 0;
+    return change / volatility;
+}
+
+// Wilder's ADX (14) trend strength indicator (< 19 = weak/sideways)
+function calculateADX(candles, period = 14) {
+    if (!candles || candles.length < period * 2) return 20;
+    const trs = [];
+    const plusDMs = [];
+    const minusDMs = [];
+    for (let i = 1; i < candles.length; i++) {
+        const up = candles[i].high - candles[i - 1].high;
+        const down = candles[i - 1].low - candles[i].low;
+        plusDMs.push((up > down && up > 0) ? up : 0);
+        minusDMs.push((down > up && down > 0) ? down : 0);
+        const h = candles[i].high;
+        const l = candles[i].low;
+        const pc = candles[i - 1].close;
+        trs.push(Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc)));
+    }
+    let smoothTR = trs.slice(0, period).reduce((a, b) => a + b, 0);
+    let smoothP = plusDMs.slice(0, period).reduce((a, b) => a + b, 0);
+    let smoothM = minusDMs.slice(0, period).reduce((a, b) => a + b, 0);
+    const dxs = [];
+    for (let i = period; i < trs.length; i++) {
+        smoothTR = smoothTR - (smoothTR / period) + trs[i];
+        smoothP = smoothP - (smoothP / period) + plusDMs[i];
+        smoothM = smoothM - (smoothM / period) + minusDMs[i];
+        const plusDI = smoothTR > 0 ? (100 * smoothP / smoothTR) : 0;
+        const minusDI = smoothTR > 0 ? (100 * smoothM / smoothTR) : 0;
+        const diSum = plusDI + minusDI;
+        dxs.push(diSum > 0 ? (100 * Math.abs(plusDI - minusDI) / diSum) : 0);
+    }
+    if (dxs.length === 0) return 20;
+    if (dxs.length < period) return dxs[dxs.length - 1];
+    let adx = dxs.slice(0, period).reduce((a, b) => a + b, 0) / period;
+    for (let i = period; i < dxs.length; i++) {
+        adx = ((adx * (period - 1)) + dxs[i]) / period;
+    }
+    return adx;
+}
+
+// Objective Sideways / Chop Regime Detector (ADX + Kaufman ER + EMA spread/ATR)
+function detectSidewaysMarket(prices, candles) {
+    const activeAtr = calculateATR(candles, 14);
+    if (!activeAtr || !prices || prices.length < 22 || !candles || candles.length < 22) {
+        return { isSideways: false, reason: "Warming Up", adx: 20, er6: 0.5, er10: 0.5, emaSpreadAtr: 0.5 };
+    }
+    const ema9 = calculateEMA(prices, 9);
+    const ema21 = calculateEMA(prices, 21);
+    const emaSpreadAtr = Math.abs(ema9 - ema21) / activeAtr;
+    const er6 = calculateEfficiencyRatio(prices, 6);
+    const er10 = calculateEfficiencyRatio(prices, 10);
+    const adx = calculateADX(candles, 14);
+
+    // Block only when trend is weak AND short-term follow-through is absent,
+    // so genuine breakouts (ER6 >= 0.45) are still allowed through promptly.
+    const weakTrend = adx < 19 && er6 < 0.45 && er10 < 0.35;
+    const tangledChop = emaSpreadAtr < 0.25 && er6 < 0.40;
+
+    if (weakTrend) {
+        return { isSideways: true, reason: "Low ADX/ER Chop", adx, er6, er10, emaSpreadAtr };
+    }
+    if (tangledChop) {
+        return { isSideways: true, reason: "EMA Tangle Chop", adx, er6, er10, emaSpreadAtr };
+    }
+    return { isSideways: false, reason: "Trending", adx, er6, er10, emaSpreadAtr };
+}
+
 function generateSignalGainz(rsi, prices, symbol, candles = []) {
     if (!prices || prices.length < 51) return "WAIT";
 
@@ -4051,16 +4128,18 @@ const globalUpdateInterval = setInterval(async () => {
         let targetPct5ema = 20;
         let slPct5ema = 15;
 
+        const activeCandles = [
+            ...(curState.candles || []),
+            {
+                open: curState.currentCandleOpen ?? price,
+                high: Math.max(curState.currentCandleHigh ?? price, price),
+                low: Math.min(curState.currentCandleLow ?? price, price),
+                close: price
+            }
+        ];
+        const regime = detectSidewaysMarket(activeHistory, activeCandles);
+
         if (open) {
-            const activeCandles = [
-                ...(curState.candles || []),
-                {
-                    open: curState.currentCandleOpen ?? price,
-                    high: Math.max(curState.currentCandleHigh ?? price, price),
-                    low: Math.min(curState.currentCandleLow ?? price, price),
-                    close: price
-                }
-            ];
             signal = generateSignal(rsi, activeHistory, symbol);
             signalGainz = generateSignalGainz(rsi, activeHistory, symbol, activeCandles);
 
@@ -4215,10 +4294,26 @@ const globalUpdateInterval = setInterval(async () => {
             curState.pullbackPeAlert = false;
         }
 
+        // Automatic Sideways / Chop Gate: block new Pullback / Crossover / Trend Rider / 5EMA-trend entries
+        // (Mean-reversion 5EMA setups are intentionally exempt).
+        if (open && regime.isSideways) {
+            signal = "WAIT";
+            signalGainz = "WAIT";
+            if (signal5ema !== "WAIT" && !signal5ema.includes("Reversion")) {
+                signal5ema = "WAIT";
+            }
+        }
+
         curState.lastRsi = rsi;
         curState.lastSignal = signal;
         curState.lastSignalGainz = signalGainz;
         curState.lastSignal5ema = signal5ema;
+        curState.lastIsSideways = regime.isSideways;
+        curState.lastRegimeReason = regime.reason;
+        curState.lastAdx = regime.adx;
+        curState.lastEr6 = regime.er6;
+        curState.lastEr10 = regime.er10;
+        curState.lastEmaSpreadAtr = regime.emaSpreadAtr;
         if (signal5ema !== "WAIT") {
             curState.lastTargetPct5ema = targetPct5ema;
             curState.lastSlPct5ema = slPct5ema;
@@ -4334,7 +4429,13 @@ const globalUpdateInterval = setInterval(async () => {
             targetPctMorning: 15,
             slPctMorning: 15,
             targetMultiplier,
-            slMultiplier
+            slMultiplier,
+            isSideways: regime.isSideways,
+            regimeReason: regime.reason,
+            adx: regime.adx.toFixed(1),
+            er6: regime.er6.toFixed(2),
+            er10: regime.er10.toFixed(2),
+            emaSpreadAtr: regime.emaSpreadAtr.toFixed(2)
         };
     }
     
@@ -4402,7 +4503,13 @@ wss.on('connection', (ws) => {
             targetPctMorning: 15,
             slPctMorning: 15,
             targetMultiplier,
-            slMultiplier
+            slMultiplier,
+            isSideways: Boolean(curState.lastIsSideways),
+            regimeReason: curState.lastRegimeReason || "Warming Up",
+            adx: (curState.lastAdx ?? 20).toFixed(1),
+            er6: (curState.lastEr6 ?? 0.5).toFixed(2),
+            er10: (curState.lastEr10 ?? 0.5).toFixed(2),
+            emaSpreadAtr: (curState.lastEmaSpreadAtr ?? 0.5).toFixed(2)
         };
     }
     if (ws.readyState === ws.OPEN) {
