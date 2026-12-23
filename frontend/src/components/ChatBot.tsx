@@ -11,7 +11,7 @@ interface Message {
 }
 
 export default function ChatBot() {
-  const { marketData, selectedSymbol } = useMarket();
+  const { marketData, selectedSymbol, isMarketOpen, strategyMode, isZeroHeroActive, isAutoTradeActive } = useMarket();
   const { balance, token } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState("");
@@ -234,6 +234,7 @@ export default function ChatBot() {
       { label: "🔮 Tomorrow's Forecast", text: "Predict tomorrow's market direction (rise/fall)" },
       { label: "🌅 BTST Suggestion?", text: "Suggest a BTST (Buy Today Sell Tomorrow) trade for tomorrow" },
       { label: "🌏 GIFT Nifty & Global", text: "Show current GIFT Nifty price and global market sentiment" },
+      { label: "⚡ Zero-Hero Setup?", text: "Aaj Zero-Hero trade milega kya?" },
       { label: "📈 Nifty Levels?", text: "What are the live support and resistance levels?" },
       { label: "🤖 Best Strategy?", text: "Kaunsi strategy use karein abhi live market me?" },
       { label: "💼 My Positions", text: "Show my open positions" },
@@ -463,7 +464,7 @@ export default function ChatBot() {
       let reply = "🧠 **Technicals behind recommendation:**\n\n";
       positions.forEach(pos => {
         const isCall = pos.symbol.includes("CE");
-        const underlying = pos.symbol.includes("BANKNIFTY") ? "BANKNIFTY" : "NIFTY50";
+        const underlying = pos.symbol.includes("BANKNIFTY") ? "BANKNIFTY" : (pos.symbol.includes("SENSEX") ? "SENSEX" : "NIFTY50");
         const indexData = marketData[underlying];
         const rsi = indexData ? indexData.rsi : 50;
         const signal = indexData ? indexData.signal : "WAIT";
@@ -572,9 +573,16 @@ export default function ChatBot() {
       return "📉 **Time Decay (Theta) & Expiry Danger:**\n\n- Option buyers face **Theta Decay** daily. Prices drop even if index remains sideways.\n- **Expiry Day speed:** Expiry day par premium decay speed bullet jaisi hoti hai, and OTM options zero ho jate hain.\n- **Tip:** Scalp in high momentum. Do not hold option buys in flat consolidated ranges.";
     }
 
-    // 9. Next Trade signal criteria
+    // 9. Next Trade signal criteria (accurately reflects live bot rules)
     if (q.includes("next trade") || q.includes("agla trade") || q.includes("next signal") || q.includes("signal kab")) {
-      return "🔍 **Next Signal Scan Status:**\n\n- AI scanners are checking option chain inputs.\n- Signals generate when RSI bounds align (CE entry below 58, PE entry above 42) and moving averages cross.\n- Sound alerts will notify you instantly on terminal!";
+      const activeSym = selectedSymbol || "NIFTY50";
+      const d = marketData[activeSym];
+      return `🔍 **Live Bot Signal Rules & Status (${activeSym.replace("NIFTY50", "NIFTY")}):**\n\n` +
+        `- **Active Mode:** **${strategyMode.toUpperCase()}** | Bot: **${isAutoTradeActive ? "ON" : "OFF"}** | Zero-Hero: **${isZeroHeroActive ? "ON" : "OFF"}**\n` +
+        `- **9:15–10:00 AM:** **Morning ORB** (1-min opening range breakout).\n` +
+        `- **10:00 AM–3:28 PM (` + "`AUTO`" + `):** Pehle **Gainz EMA Pullback** (9/21/50 aligned + EMA9 bounce/reject, RSI 28–72), fir **Crossover / Trend Pullback Re-entry / Trend Rider Breakout**.\n` +
+        `- **Zero-Hero (Expiry 12:30+):** EMA9 vs EMA21 + RSI (>52 CE / <48 PE), ₹5–₹25 (2:30 PM se pehle) / ₹15–₹60 (2:30 PM ke baad).\n` +
+        (d ? `\n📊 **Live Snapshot:** RSI **${d.rsi.toFixed(1)}** | Pullback: **${d.signalGainz || "WAIT"}** | Trend/Cross: **${d.signal || "WAIT"}**` : "");
     }
 
     // 10. GIFT Nifty & Global Markets Sentiment
@@ -606,6 +614,212 @@ export default function ChatBot() {
     }
 
     // (Old BTST Trade Suggestions block removed from here)
+
+    // Helper: Get real upcoming expiry label & strike step matching MarketContext
+    const getLiveExpiryInfo = (sym: string) => {
+      const d = new Date();
+      const utc = d.getTime() + d.getTimezoneOffset() * 60000;
+      const ist = new Date(utc + 3600000 * 5.5);
+      const step = sym === "NIFTY50" ? 50 : 100;
+      let expiryDate = new Date(ist);
+
+      if (sym.includes("BANKNIFTY")) {
+        const lastDay = new Date(ist.getFullYear(), ist.getMonth() + 1, 0);
+        const offset = (lastDay.getDay() - 2 + 7) % 7;
+        expiryDate = new Date(ist.getFullYear(), ist.getMonth(), lastDay.getDate() - offset, 15, 30, 0);
+        if (ist.getTime() > expiryDate.getTime()) {
+          const nextM = ist.getMonth() === 11 ? 0 : ist.getMonth() + 1;
+          const nextY = ist.getMonth() === 11 ? ist.getFullYear() + 1 : ist.getFullYear();
+          const nextLast = new Date(nextY, nextM + 1, 0);
+          const nextOff = (nextLast.getDay() - 2 + 7) % 7;
+          expiryDate = new Date(nextY, nextM, nextLast.getDate() - nextOff, 15, 30, 0);
+        }
+      } else {
+        const targetDay = sym.includes("SENSEX") ? 4 : 2; // SENSEX=Thu, NIFTY50=Tue
+        let daysTo = (targetDay - ist.getDay() + 7) % 7;
+        if (daysTo === 0 && (ist.getHours() * 100 + ist.getMinutes()) > 1530) daysTo = 7;
+        expiryDate.setDate(ist.getDate() + daysTo);
+        expiryDate.setHours(15, 30, 0, 0);
+      }
+
+      const day = String(expiryDate.getDate()).padStart(2, "0");
+      const mon = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][expiryDate.getMonth()];
+      const yr = String(expiryDate.getFullYear()).slice(-2);
+      const isTodayExpiry = expiryDate.getDate() === ist.getDate() && expiryDate.getMonth() === ist.getMonth() && expiryDate.getFullYear() === ist.getFullYear();
+      const istTimeVal = ist.getHours() * 100 + ist.getMinutes();
+      return { label: `${day} ${mon} ${yr}`, step, isTodayExpiry, istTimeVal, dayOfWeek: ist.getDay() };
+    };
+
+    // Zero-Hero Strategy Check (checked before generic market/option keywords)
+    if (q.includes("zero hero") || q.includes("zero-hero") || q.includes("hero zero") || q.includes("hero-zero")) {
+      const ist = new Date(Date.now() + new Date().getTimezoneOffset() * 60000 + 3600000 * 5.5);
+      const timeVal = ist.getHours() * 100 + ist.getMinutes();
+      const indices = ["NIFTY50", "BANKNIFTY", "SENSEX"];
+      const todayExpiryIndices = indices.filter(s => getLiveExpiryInfo(s).isTodayExpiry);
+
+      if (todayExpiryIndices.length === 0) {
+        return `⚡ **Zero-Hero Strategy Status:**\n\n` +
+          `Aaj kisi index ka regular weekly/monthly expiry day nahi lag raha.\n` +
+          `- **NIFTY50:** Tuesday (next: ${getLiveExpiryInfo("NIFTY50").label})\n` +
+          `- **SENSEX:** Thursday (next: ${getLiveExpiryInfo("SENSEX").label})\n` +
+          `- **BANKNIFTY:** Last Tuesday (next: ${getLiveExpiryInfo("BANKNIFTY").label})\n\n` +
+          `👉 **Rule:** Zero-Hero sirf **Expiry Day 12:30 PM ke baad** activate hota hai (**₹5–₹25** prem before 2:30 PM, **₹15–₹60** after 2:30 PM). Target **+55%** (+85% high surety) | SL **-80%**.`;
+      }
+
+      const expSym = todayExpiryIndices[0];
+      const d = marketData[expSym];
+      const info = getLiveExpiryInfo(expSym);
+      const ema9 = d?.ema9;
+      const ema21 = d?.ema21;
+      const rsi = d?.rsi ?? 50;
+      let setup = "WAIT (EMA9/EMA21 + RSI clear nahi hai)";
+      if (ema9 !== undefined && ema21 !== undefined) {
+        if (ema9 > ema21 && rsi > 52) setup = `📈 **CE Bias** (EMA9 ${ema9.toFixed(1)} > EMA21 ${ema21.toFixed(1)}, RSI ${rsi.toFixed(1)})`;
+        else if (ema9 < ema21 && rsi < 48) setup = `📉 **PE Bias** (EMA9 ${ema9.toFixed(1)} < EMA21 ${ema21.toFixed(1)}, RSI ${rsi.toFixed(1)})`;
+      }
+      const premBand = timeVal >= 1430 ? "₹15–₹60 (ATM/near-ITM)" : "₹5–₹25 (OTM)";
+      return `⚡ **Zero-Hero Live Status (${todayExpiryIndices.map(s => s.replace("NIFTY50", "NIFTY")).join(", ")} Expiry Today!):**\n\n` +
+        `- **Window:** ${timeVal >= 1230 ? "🟢 ACTIVE (12:30 PM+)" : "⏳ Standby (12:30 PM ke baad active hoga)"}\n` +
+        `- **Expiry:** **${info.label}** | Sweet Spot: **${premBand}**\n` +
+        `- **Live Setup:** ${setup}\n` +
+        `- **Bot Toggle:** Zero-Hero is currently **${isZeroHeroActive ? "ON ✅" : "OFF ❌"}**\n` +
+        `- **Risk/Reward:** Target **+55%** (**+85%** if RSI >65/<35) | SL **-80%**\n\n` +
+        `⚠️ *Zero-Hero high-risk expiry trade hai — sirf chhota capital / strict lot limit rakho.*`;
+    }
+
+    // Trade Suggestion / Signal Recommendation (MUST run BEFORE generic "suggest"/"strategy"/"market"/"ce"/"pe" checks!)
+    if (
+      q.includes("suggest a trade") ||
+      q.includes("trade suggest") ||
+      q.includes("suggest trade") ||
+      q.includes("trade bata") ||
+      q.includes("trade recommendation") ||
+      q.includes("recommend a trade") ||
+      q.includes("trade suggestion") ||
+      q.includes("kya trade") ||
+      q.includes("kaunsa trade") ||
+      q.includes("konsa trade") ||
+      q.includes("trade lu") ||
+      q.includes("trade le") ||
+      q.includes("ce ya pe") ||
+      q.includes("call ya put") ||
+      q.includes("buy karu")
+    ) {
+      const activeSym = q.includes("banknifty") ? "BANKNIFTY" : (q.includes("sensex") ? "SENSEX" : (q.includes("nifty") ? "NIFTY50" : (selectedSymbol || "NIFTY50")));
+      const data = marketData[activeSym];
+      if (!data || !data.price) {
+        return `⚠️ **Live Data Loading:** ${activeSym.replace("NIFTY50", "NIFTY")} ka live price/signal abhi load ho raha hai. 2–3 second me dubara pucho bhai!`;
+      }
+
+      const info = getLiveExpiryInfo(activeSym);
+      const nPrice = data.price;
+      const rsi = data.rsi ?? 50;
+      const ema9 = data.ema9;
+      const ema21 = data.ema21;
+      const targetMultiplier = data.targetMultiplier ?? 1.8;
+      const atmStrike = Math.round(nPrice / info.step) * info.step;
+
+      const sigG = data.signalGainz || "WAIT";
+      const sigT = data.signal || "WAIT";
+      const sig5 = data.signal5ema || "WAIT";
+      const sigM = data.signalMorning || "WAIT";
+
+      const isMorning = info.istTimeVal >= 915 && info.istTimeVal <= 1000;
+      const liveSignal = (isMorning && sigM !== "WAIT")
+        ? sigM
+        : (sigG !== "WAIT" ? sigG : (sigT !== "WAIT" ? sigT : (sig5 !== "WAIT" ? sig5 : "WAIT")));
+
+      let direction: "CE" | "PE" | "WAIT" = "WAIT";
+      if (liveSignal.includes("BUY")) direction = "CE";
+      else if (liveSignal.includes("SELL")) direction = "PE";
+      else if (ema9 !== undefined && ema21 !== undefined) {
+        if (ema9 > ema21 && nPrice > ema9 && rsi >= 50 && rsi <= 72) direction = "CE";
+        else if (ema9 < ema21 && nPrice < ema9 && rsi <= 50 && rsi >= 28) direction = "PE";
+      }
+
+      if (!isMarketOpen) {
+        return `🕒 **Market Closed Hai Abhi!**\n\nLive market band hone par fresh intraday trade suggest nahi kar raha. Last snapshot (${activeSym.replace("NIFTY50", "NIFTY")}): ₹${nPrice.toLocaleString("en-IN")} | RSI **${rsi.toFixed(1)}**.\nNext expiry: **${info.label}**.`;
+      }
+
+      if (direction === "WAIT" || (targetMultiplier <= 1.3 && liveSignal === "WAIT")) {
+        return `⚖️ **NO CLEAR TRADE RIGHT NOW (${activeSym.replace("NIFTY50", "NIFTY")})**\n\n` +
+          `- **Spot:** ₹${nPrice.toLocaleString("en-IN")} | **RSI:** ${rsi.toFixed(1)}\n` +
+          `- **EMA9 / EMA21:** ${ema9 ? ema9.toFixed(1) : "--"} / ${ema21 ? ema21.toFixed(1) : "--"}\n` +
+          `- **Bot Signals:** Pullback \`${sigG}\` | Trend/Cross \`${sigT}\` | 5EMA \`${sig5}\`\n\n` +
+          `👉 Market sideways ya RSI extreme zone me hai. **Wait karo** jab tak clean Pullback ya Trend Rider breakout signal na mile — force trade me Theta decay aur SL hit hone ka risk high hota hai.`;
+      }
+
+      const symbolSuggest = `${activeSym.replace("NIFTY50", "NIFTY")} ${info.label} ${atmStrike} ${direction}`;
+      const isLiveTrigger = liveSignal !== "WAIT";
+      const engineName = (isMorning && sigM !== "WAIT")
+        ? "Morning ORB"
+        : (sigG !== "WAIT" ? "Pullback (GAINZ)" : (sigT !== "WAIT" ? "Auto Trend/Cross" : (sig5 !== "WAIT" ? "5EMA" : "EMA Bias (Wait for trigger)")));
+
+      return `${isLiveTrigger ? "🚀 **Active Trade Setup (Live Signal Confirmed!)**" : "👀 **Watchlist Setup (Not Final Entry Yet)**"}\n\n` +
+        `- **Option:** **${symbolSuggest}**\n` +
+        `- **Strategy Source:** **${engineName}** (${liveSignal})\n` +
+        `- **Spot:** ₹${nPrice.toLocaleString("en-IN")} | **RSI:** ${rsi.toFixed(1)} | **EMA9/21:** ${ema9?.toFixed(1) ?? "--"}/${ema21?.toFixed(1) ?? "--"}\n` +
+        `- **🎯 Target:** ${targetMultiplier > 2.2 ? "+30% to +45%" : "+20% to +25%"} | **🛑 Stop-Loss:** -12% to -15%\n\n` +
+        `${isLiveTrigger ? "💡 *Strict SL lagao aur bot alert ke price pe entry lo.*" : "⚠️ *Abhi sirf directional bias hai — fresh Pullback/Breakout candle confirmation ka wait karo.*"}`;
+    }
+
+    // Strategy & Indicator Suggestions (MUST run BEFORE generic "market" check!)
+    if (
+      q.includes("strategy") ||
+      q.includes("staretgy") ||
+      q.includes("startegy") ||
+      q.includes("pullback") ||
+      q.includes("pull back") ||
+      q.includes("auto") ||
+      q.includes("indicator") ||
+      q.includes("lagana") ||
+      q.includes("lagane") ||
+      q.includes("kaunsi") ||
+      q.includes("konsi") ||
+      q.includes("best") ||
+      q.includes("suggest")
+    ) {
+      const activeSym = q.includes("banknifty") ? "BANKNIFTY" : (q.includes("sensex") ? "SENSEX" : (q.includes("nifty") ? "NIFTY50" : (selectedSymbol || "NIFTY50")));
+      const data = marketData[activeSym];
+      const info = getLiveExpiryInfo(activeSym);
+
+      let reply = `🤖 **SecureTrade Live Strategy Advisor (${activeSym.replace("NIFTY50", "NIFTY")}):**\n\n`;
+      reply += `- **Current Bot Mode:** **${strategyMode.toUpperCase()}** | Bot: **${isAutoTradeActive ? "ON" : "OFF"}** | Zero-Hero: **${isZeroHeroActive ? "ON" : "OFF"}**\n`;
+
+      if (data) {
+        const rsi = data.rsi ?? 50;
+        const ema9 = data.ema9;
+        const ema21 = data.ema21;
+        const targetMultiplier = data.targetMultiplier ?? 1.8;
+        const sigG = data.signalGainz || "WAIT";
+        const sigT = data.signal || "WAIT";
+        const sigM = data.signalMorning || "WAIT";
+        const emaSpread = (ema9 && ema21) ? Math.abs(ema9 - ema21) : 0;
+
+        reply += `- **Spot:** ₹${data.price.toLocaleString("en-IN")} | **RSI:** ${rsi.toFixed(1)} | **EMA9/21:** ${ema9?.toFixed(1) ?? "--"}/${ema21?.toFixed(1) ?? "--"}\n`;
+        reply += `- **Live Signals:** Pullback \`${sigG}\` | Trend/Cross \`${sigT}\` | Morning \`${sigM}\`\n\n`;
+
+        if (info.isTodayExpiry && info.istTimeVal >= 1230) {
+          reply += `👉 **Best Strategy Now: ⚡ AUTO + ZERO-HERO (${info.label} Expiry Afternoon)**\n`;
+          reply += `- Regular trend moves ke liye **AUTO** mode on rakho, aur 12:30 PM ke baad small risk se **Zero-Hero** enable kar sakte ho (EMA9/21 + RSI >52/<48).`;
+        } else if (info.istTimeVal >= 915 && info.istTimeVal <= 1000) {
+          reply += `👉 **Best Strategy Now: 🌅 AUTO (Morning ORB Active)**\n`;
+          reply += `- 9:15–10:00 AM window me **AUTO** automatically 1-min opening range breakout scan karta hai. Fast momentum milta hai, SL tight rakho.`;
+        } else if (targetMultiplier <= 1.3 && emaSpread < (activeSym === "NIFTY50" ? 15 : 40)) {
+          reply += `👉 **Market Regime: Sideways / Choppy ⚖️**\n`;
+          reply += `- **Recommendation:** Abhi force trade avoid karo. Agar bot chalana hai to **AUTO** (strict RSI 28–72 guard ke saath) rakho aur tight SL lagao. Linear move aane par **Trend Rider Breakout** trigger pakad lega.`;
+        } else if (targetMultiplier >= 2.2 || (rsi > 58 || rsi < 42)) {
+          reply += `👉 **Best Strategy Now: 🚀 AUTO (Pullback + Trend Rider)**\n`;
+          reply += `- **Why?** Strong directional move me sirf **Pullback (` + "`GAINZ`" + `)** kabhi-kabhi retest wait karte hue miss ho sakta hai. **AUTO** mode Pullback bhi pakdega **aur** linear run me **Trend Rider Breakout / EMA Cross** se entry de dega.`;
+        } else {
+          reply += `👉 **Best Strategy Now: 🎯 PULLBACK (` + "`GAINZ`" + `) ya AUTO**\n`;
+          reply += `- **Why?** Moderate trend me **Pullback** EMA9/20/21 ke paas better entry price deta hai (kam fakeout risk). **AUTO** rakhoge to breakout fallback bhi active rahega.`;
+        }
+      } else {
+        reply += `⚠️ Live indicators load ho rahe hain — 2–3 second baad dubara puchho!`;
+      }
+      return reply;
+    }
 
     // Tomorrow's Market Forecast
     if (q.includes("tomorrow") || q.includes("rise") || q.includes("fall") || q.includes("kal") || q.includes("predict") || q.includes("forecast") || q.includes("up or down") || q.includes("upar") || q.includes("niche")) {
@@ -641,7 +855,7 @@ export default function ChatBot() {
       symbols.forEach(sym => {
         const data = marketData[sym];
         if (data) {
-          reply += `🔹 **${sym.replace("NIFTY50", "NIFTY")}**: ₹${data.price.toLocaleString("en-IN")} | RSI: ${data.rsi} (${data.signal})\n`;
+          reply += `🔹 **${sym.replace("NIFTY50", "NIFTY")}**: ₹${data.price.toLocaleString("en-IN")} | RSI: ${data.rsi.toFixed(1)} | Pullback: ${data.signalGainz || "WAIT"} | Trend: ${data.signal}\n`;
         } else {
           reply += `🔹 **${sym.replace("NIFTY50", "NIFTY")}**: Data loading...\n`;
         }
@@ -657,78 +871,6 @@ export default function ChatBot() {
     // Options Explanation
     if (q.includes("ce") || q.includes("pe") || q.includes("option") || q.includes("call") || q.includes("put")) {
       return `📊 **Options Trading Basics Simplified:**\n\n1. **CE (Call Option)**: Buy CE if you expect the market to go **UP** 📈.\n2. **PE (Put Option)**: Buy PE if you expect the market to go **DOWN** 📉.\n\n*Click on Strike prices in the Options Chain to view live premiums and place orders directly!*`;
-    }
-
-    // Strategy & Indicator Suggestions
-    if (
-      q.includes("strategy") || 
-      q.includes("staretgy") || 
-      q.includes("indicator") || 
-      q.includes("lagana") || 
-      q.includes("lagane") || 
-      q.includes("kaunsi") || 
-      q.includes("konsi") || 
-      q.includes("best") ||
-      q.includes("suggest")
-    ) {
-      const activeSym = selectedSymbol || "NIFTY50";
-      const data = marketData[activeSym];
-      
-      let reply = `🤖 **SecureTrade Strategy & Indicator Advisor:**\n\n`;
-      reply += `Selected Index: **${activeSym.replace("NIFTY50", "NIFTY")}**\n`;
-      
-      if (data) {
-        const rsi = data.rsi ?? 50;
-        const targetMultiplier = data.targetMultiplier ?? 1.8;
-        
-        reply += `🔹 **Current Live Indicators:**\n`;
-        reply += `- Index price: **₹${data.price.toLocaleString("en-IN")}**\n`;
-        reply += `- RSI (14): **${rsi.toFixed(1)}**\n`;
-        
-        // Analyze market state using dynamic slope / targetMultiplier
-        if (targetMultiplier <= 1.3) {
-          reply += `- Market Trend: **Sideways / Range-Bound (Flat) ⚖️**\n\n`;
-          reply += `👉 **Suggested Strategy: 🕯️ 5EMA or RANGE trading**\n`;
-          reply += `- **Why?** Moving Average crossovers flat market me bohot saare fake signals dete hain. 5EMA reversal and key levels best work karenge. Aap automatic trading off bhi rakh sakte hain loss se bachne ke liye.`;
-        } else if (targetMultiplier >= 2.4) {
-          reply += `- Market Trend: **Strong Momentum / Trending 🚀**\n\n`;
-          reply += `👉 **Suggested Strategy: 📈 EMA CROSS or GAINZ ALGO**\n`;
-          reply += `- **Why?** Strong market trend me trend-following strategies best perform karti hain. EMA CROSS jaldi entry dilaega aur GAINZ ALGO strong confirmation ke sath bade profit book karega.`;
-        } else {
-          reply += `- Market Trend: **Moderate Momentum Trend 📊**\n\n`;
-          reply += `👉 **Suggested Strategy: 🚀 GAINZ ALGO**\n`;
-          reply += `- **Why?** Gainz Algo strategy trend direction and RSI check karke entry leti hai, jo normal moderate conditions me fake breakouts filter karti hai aur trade ko safe rakhti hai.`;
-        }
-      } else {
-        reply += `⚠️ Live market indicators data loading... Please wait a few seconds and try again.`;
-      }
-      return reply;
-    }
-
-    // Trade Suggestion / Signal Recommendation (Akshat's Sideways Guard)
-    if (
-      q.includes("suggest a trade") || 
-      q.includes("trade suggest") || 
-      q.includes("agla trade") || 
-      q.includes("trade recommendation") || 
-      q.includes("recommend a trade") ||
-      q.includes("trade suggestion")
-    ) {
-      const activeSym = selectedSymbol || "NIFTY50";
-      const data = marketData[activeSym];
-      const nPrice = data ? data.price : 24150;
-      const rsi = data ? data.rsi : 50;
-      const targetMultiplier = data ? (data.targetMultiplier ?? 1.8) : 1.8;
-      const atmStrike = Math.round(nPrice / 50) * 50;
-      
-      const isCall = rsi >= 48;
-      const symbolSuggest = `${activeSym.replace("50", "")} 07 JUL 26 ${atmStrike} ${isCall ? "CE" : "PE"}`;
-
-      if (targetMultiplier <= 1.3) {
-        return `⚠️ **Sideways Market Alert (Aaj Bot Ka Din Nahi Hai!):**\n\nBhai, aaj market range-bound aur sideways chal raha hai. Aise market mein time decay aur fake signals ka risk bohot zyaada hota hai. **Mera suggestion hai ki aaj bot off rakho ya sirf Paper Trading use karo.**\n\nPar agar aap fir bhi trade karna chahte hain, toh main aapko ek **Highly Secure / Safe Trade** suggest karta hu with **Nominal Profit**:\n\n- **Suggest Option:** **${symbolSuggest}**\n- **Safe Entry Range:** Near current premium LTP\n- **🎯 Safe Target (+10%):** Nominal profit book karke exit karein.\n- **🛑 Safe Stop-Loss (-6%):** Tighter risk control.\n\n*Aise flat days par capital safe rakhna hi sabse bada profit hota hai, bhai!*`;
-      } else {
-        return `🚀 **Trending Market Signal (High Confidence Setup):**\n\nBhai, aaj market mein accha momentum hai! Hum standard targets ke sath trade execute kar sakte hain:\n\n- **Suggest Option:** **${symbolSuggest}**\n- **Active Signal:** ${data ? data.signal : "BUY"}\n- **🎯 Target (+25%):** Standard momentum target.\n- **🛑 Stop-Loss (-12%):** Regular protection check.\n\n*Execute paper trade or limit order near entry for best risk-reward!*`;
-      }
     }
 
     // Greetings
