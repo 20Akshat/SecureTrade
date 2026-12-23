@@ -355,6 +355,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const lastMarketDataRef = useRef<Record<string, MarketData>>({});
   const lastUiUpdateRef = useRef<number>(0);
   const lastResolvedEntryTime = useRef<number>(0);
+  const isScanningSignalsRef = useRef<boolean>(false);
+  const lastSignalScanTimeRef = useRef<number>(0);
   
   const lastActionTime = useRef<number>(0);
   const triggerTransactionLock = () => {
@@ -507,6 +509,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     slPct: 15,              // Stop Loss % of active trade
     strategyMode: "auto" as "crossover" | "5ema" | "gainz" | "auto",
     targetMode: "probability" as "probability" | "money",
+    maxPremium: 250,
     enabledSymbols: ["NIFTY50", "SENSEX"] as string[],
     // Zero-Hero specific position tracking
     hasZeroHeroPosition: false,
@@ -528,8 +531,9 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     bot.current.isZeroHeroActive = isZeroHeroActive;
     bot.current.strategyMode = strategyMode;
     bot.current.targetMode = targetMode;
+    bot.current.maxPremium = botMaxPremium;
     bot.current.enabledSymbols = enabledSymbols;
-  }, [isAutoTradeActive, token, selectedSymbol, botMaxLots, isZeroHeroActive, strategyMode, targetMode, enabledSymbols]);
+  }, [isAutoTradeActive, token, selectedSymbol, botMaxLots, isZeroHeroActive, strategyMode, targetMode, botMaxPremium, enabledSymbols]);
 
   const toggleAutoTrade = () => {
     setIsAutoTradeActive(prev => {
@@ -1099,8 +1103,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
 
         const b = bot.current;
 
-        // Bot off hai, cooldown mein hai, notification show ho rahi hai, ya market closed hai
-        if (!b.active || !b.token || !isMarketOpen) return;
+        // Bot off hai, token nahi hai, ya market closed hai (use live openStatus from WS, not stale state)
+        if (!b.active || !b.token || !openStatus) return;
 
         // ============================================
         // CASE 2: Exit check karo first (Independent blocks for parallel trades)
@@ -1594,9 +1598,13 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         let normalSignalFound = false;
 
         const isGlobalCooldownActive = (Date.now() - lastResolvedEntryTime.current) < 60000;
+        const canRunSignalScan = (Date.now() - lastSignalScanTimeRef.current) >= 2500 && !isScanningSignalsRef.current;
 
         // Only scan for signals and show popup alerts when the market is open and bot is active
-        if (isMarketOpen && b.active && !isGlobalCooldownActive && !b.waitingForUser && !b.cooldown) {
+        if (openStatus && b.active && !isGlobalCooldownActive && !b.waitingForUser && !b.cooldown && canRunSignalScan) {
+          isScanningSignalsRef.current = true;
+          lastSignalScanTimeRef.current = Date.now();
+          try {
           let scanSymbols = b.enabledSymbols || ["NIFTY50", "BANKNIFTY", "SENSEX"];
 
           // 1. Scan for Zero-Hero (if Zero-Hero is enabled and we don't have a ZH position)
@@ -1692,7 +1700,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                       }
                     } catch {}
 
-                    if (!optionLtpOk && !isMarketOpen) {
+                    if (!optionLtpOk && !openStatus) {
                       currentPremium = calcPremium(spot, currentStrike, dte, isCall, config.iv);
                       optionLtpOk = true;
                     }
@@ -1736,7 +1744,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                         isZeroHero: true
                       });
                       setBotStatus(`🔔 Zero-Hero ${isHighSurety ? "🔥 HIGH SURETY " : ""}Signal! ${currentDirection === "CE" ? "📈 BULLISH" : "📉 BEARISH"} - ${foundSym} @ ₹${foundPremium.toFixed(2)} (Target: +${zhTargetPct}%)`);
-                      showBrowserNotification("SecureTrade: Zero-Hero Trade Signal! 🚀", `Closed ${foundSym} @ ₹${foundPremium.toFixed(2)} (Target: +${zhTargetPct}%)`);
+                      showBrowserNotification("SecureTrade: Zero-Hero Trade Signal! 🚀", `Signal: ${foundSym} @ ₹${foundPremium.toFixed(2)} (Target: +${zhTargetPct}%)`);
                       playVoiceAlert("Trade! Trade! Trade!");
                     }
                   }
@@ -1777,8 +1785,11 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               if (isMorningWindow) {
                 activeStrategy = "morning_open";
               } else if (b.strategyMode === "auto") {
-                // Auto mode switches to our highly profitable EMA 20 Pullback strategy after 10:00 AM
-                activeStrategy = "gainz";
+                // Auto mode combines EMA Pullback (gainz) with Trend Rider / Crossover fallback
+                // so linear breakouts without a pullback are not missed.
+                const hasGainzSignal = (activeSymbolData.signalGainz || "").includes("BUY") || (activeSymbolData.signalGainz || "").includes("SELL");
+                const hasTrendSignal = (activeSymbolData.signal || "").includes("BUY") || (activeSymbolData.signal || "").includes("SELL");
+                activeStrategy = hasGainzSignal ? "gainz" : (hasTrendSignal ? "crossover" : "gainz");
               } else {
                 activeStrategy = b.strategyMode as any;
               }
@@ -2060,8 +2071,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   }
                 }
 
-                // If not high confidence, restrict premium to botMaxPremium. Otherwise, allow high premiums.
-                const maxAllowedPremium = isHighConfidence ? 10000 : botMaxPremium;
+                // If not high confidence, restrict premium to live b.maxPremium. Otherwise, allow high premiums.
+                const maxAllowedPremium = isHighConfidence ? 10000 : (b.maxPremium || 250);
                 
                 let chosenStrike = atm;
                 let premium = 0;
@@ -2095,7 +2106,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                     }
                   } catch {}
 
-                  if (!gotPrice && !isMarketOpen) {
+                  if (!gotPrice && !openStatus) {
                     candidatePremium = calcPremium(spot, strikeCandidate, dte, currentDirection === "CE", config.iv);
                     gotPrice = true;
                   }
@@ -2111,7 +2122,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   }
                 }
 
-                if (!gotOptionPrice && isMarketOpen) {
+                if (!gotOptionPrice && openStatus) {
                   continue; // Skip if we cannot get real-time price
                 }
 
@@ -2237,13 +2248,16 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               }
             }
           }
+          } finally {
+            isScanningSignalsRef.current = false;
+          }
         }
 
         // --------------------------------------------
         // Dynamic activeBotTrade & Bot Status String Updates
         // --------------------------------------------
-        // 1. Dynamic activeBotTrade update matching selectedSymbol
-        if (b.hasZeroHeroPosition && b.zhEntrySymbol === selectedSymbol) {
+        // 1. Dynamic activeBotTrade update matching live b.symbol (not stale selectedSymbol)
+        if (b.hasZeroHeroPosition && b.zhEntrySymbol === b.symbol) {
           setActiveBotTrade({
             symbol: b.zhEntrySymbol,
             entryPrice: b.zhEntryPrice,
@@ -2251,7 +2265,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
             stopLossPrice: b.zhEntryPrice * (1 - b.zhSlPct / 100),
             entryTime: b.zhEntryTime
           });
-        } else if (b.hasPosition && b.entrySymbol === selectedSymbol) {
+        } else if (b.hasPosition && b.entrySymbol === b.symbol) {
           setActiveBotTrade({
             symbol: b.entrySymbol,
             entryPrice: b.entryPrice,
@@ -2289,7 +2303,10 @@ export function MarketProvider({ children }: { children: ReactNode }) {
             const minutes = today.getMinutes();
             const timeVal = hours * 100 + minutes;
             
-            let targetZeroHeroSymbol = dayOfWeek === 4 ? "SENSEX" : (dayOfWeek === 2 ? "NIFTY50" : "");
+            const nextWeek = new Date(today);
+            nextWeek.setDate(today.getDate() + 7);
+            const isBankNiftyMonthly = dayOfWeek === 2 && nextWeek.getMonth() !== today.getMonth();
+            let targetZeroHeroSymbol = dayOfWeek === 4 ? "SENSEX" : (dayOfWeek === 2 ? (isBankNiftyMonthly ? "NIFTY50/BANKNIFTY" : "NIFTY50") : "");
             if (targetZeroHeroSymbol && timeVal >= 1230) {
               setBotStatus(`⚡ Zero-Hero Scanning ${targetZeroHeroSymbol} Expiries & Normal strategy active on other indices`);
             } else {

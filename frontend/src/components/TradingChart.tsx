@@ -304,6 +304,11 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
   const [range, setRange] = useState<"Y" | "1M" | "1Y">("Y");
   const lastRangeRef = useRef<"Y" | "1M" | "1Y">("Y");
   const lastSymbolRef = useRef<string>("");
+  const lastIsMockRef = useRef<boolean | null>(null);
+  const lastChartDataRef = useRef<any>(null);
+  const chartDataStateRef = useRef<any>(null);
+  const recentClosesRef = useRef<number[]>([]);
+  const prevEma5Ref = useRef<number>(0);
   const mainLineSeriesRef = useRef<any>(null);
   const [chartType, setChartType] = useState<"candles" | "hollow" | "line">("candles");
   const lastChartTypeRef = useRef<"candles" | "hollow" | "line">("candles");
@@ -316,26 +321,38 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
   }
 
   const [chartData, setChartData] = useState<any>(null);
+  chartDataStateRef.current = chartData;
 
-  // Fetch real index/option historical candles from backend with PRNG mock fallback
+  const hasPrice = currentPrice > 0;
+
+  // Fetch real index/option historical candles from backend with safe stale guard & auto-retry
   useEffect(() => {
-    if (currentPrice === 0) return;
+    if (!hasPrice) return;
     
     let active = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
     const loadHistoricalCandles = async () => {
       try {
-        const res = await fetch(`https://securetrade-n3qh.onrender.com/api/historical-candles?symbol=${activeSymbol}&timeframe=${timeframe}&range=${range}`);
-        if (!res.ok) throw new Error("API request failed");
+        const res = await fetch(`https://securetrade-n3qh.onrender.com/api/historical-candles?symbol=${encodeURIComponent(activeSymbol)}&timeframe=${timeframe}&range=${range}`);
+        if (!res.ok) throw new Error(`API request failed (${res.status})`);
         const data = await res.json();
         if (active && data && Array.isArray(data) && data.length > 0) {
           const shift = getLocalToISTShift();
-          const formatted = data.map((c: any) => ({
-            time: c.time + shift,
-            open: Number(c.open),
-            high: Number(c.high),
-            low: Number(c.low),
-            close: Number(c.close)
-          }));
+          const byTime = new Map<number, { time: number; open: number; high: number; low: number; close: number }>();
+          for (const c of data) {
+            const t = Number(c.time) + shift;
+            const o = Number(c.open);
+            const h = Number(c.high);
+            const l = Number(c.low);
+            const cl = Number(c.close);
+            if (!Number.isFinite(t) || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(cl)) {
+              continue;
+            }
+            byTime.set(t, { time: t, open: o, high: h, low: l, close: cl });
+          }
+          const formatted = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+          if (formatted.length === 0) throw new Error("No valid historical candles");
           setChartData({
             candleData: formatted,
             symbol: activeSymbol,
@@ -348,8 +365,9 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
         }
       } catch (err) {
         console.warn("⚠️ API historical candles fetch failed:", err);
+        const latest = chartDataStateRef.current;
         // 🛡️ Do NOT overwrite already valid real chart data with mock random data!
-        if (chartData && !chartData.isMock && chartData.symbol === activeSymbol && chartData.timeframe === timeframe && chartData.range === range) {
+        if (latest && !latest.isMock && latest.symbol === activeSymbol && latest.timeframe === timeframe && latest.range === range) {
           console.log("🛡️ Keeping existing real chart candles instead of falling back to mock.");
           return;
         }
@@ -368,6 +386,10 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
             range,
             isMock: true
           });
+          // Automatically retry real candles after 10s so a transient outage self-heals
+          retryTimer = setTimeout(() => {
+            if (active) loadHistoricalCandles();
+          }, 10000);
         }
       }
     };
@@ -375,8 +397,9 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
     loadHistoricalCandles();
     return () => {
       active = false;
+      if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [activeSymbol, timeframe, range, currentPrice === 0]);
+  }, [activeSymbol, timeframe, range, hasPrice]);
 
   useEffect(() => {
     if (isIndex) {
@@ -563,7 +586,9 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
     const isSwitched = lastSymbolRef.current !== chartData.symbol || 
                        lastTimeframeRef.current !== chartData.timeframe || 
                        lastRangeRef.current !== chartData.range || 
-                       lastChartTypeRef.current !== chartType;
+                       lastChartTypeRef.current !== chartType ||
+                       lastIsMockRef.current !== chartData.isMock ||
+                       lastChartDataRef.current !== chartData;
 
     if (isSwitched) {
       currentCandleRef.current = null;
@@ -599,21 +624,32 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
 
         // MACD Histogram calculation removed to fix overlap and stretching visual bugs
 
-        // Draw Today Open marker for Range "Y"
+        // Draw Today Open marker for Range "Y" aligned to the first real candle of today (IST)
         if (chartData.range === "Y") {
-          const today = new Date();
-          today.setHours(9, 15, 0, 0);
+          const istFormatter = new Intl.DateTimeFormat("en-GB", {
+            timeZone: "Asia/Kolkata",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit"
+          });
+          const istParts = istFormatter.formatToParts(new Date());
+          const dStr = istParts.find(p => p.type === "day")?.value || "01";
+          const mStr = istParts.find(p => p.type === "month")?.value || "01";
+          const yStr = istParts.find(p => p.type === "year")?.value || "2026";
           const shift = getLocalToISTShift();
-          const todayStartIST = Math.floor(today.getTime() / 1000) + shift;
-          finalMarkers = [
-            {
-              time: todayStartIST,
-              position: 'aboveBar' as const,
-              color: '#ef4444',
-              shape: 'arrowDown' as const,
-              text: '🔴 TODAY OPEN'
-            }
-          ];
+          const todayStartIST = Math.floor(Date.UTC(parseInt(yStr), parseInt(mStr) - 1, parseInt(dStr), 3, 45, 0) / 1000) + shift;
+          const firstTodayCandle = candleData.find((c: any) => c.time >= todayStartIST);
+          if (firstTodayCandle) {
+            finalMarkers = [
+              {
+                time: firstTodayCandle.time,
+                position: 'aboveBar' as const,
+                color: '#ef4444',
+                shape: 'arrowDown' as const,
+                text: '🔴 TODAY OPEN'
+              }
+            ];
+          }
         }
       }
 
@@ -730,9 +766,27 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
         title: "📉 TODAY'S LOW"
       });
 
-      const lastPoint = candleData[candleData.length - 1];
+      const lastPoint = displayCandleData[displayCandleData.length - 1] || candleData[candleData.length - 1];
       if (lastPoint) {
         lastTimeRef.current = typeof lastPoint.time === "number" ? lastPoint.time : Math.floor(Date.now() / 1000);
+        currentCandleRef.current = {
+          time: lastPoint.time,
+          open: Number(lastPoint.open),
+          high: Number(lastPoint.high),
+          low: Number(lastPoint.low),
+          close: Number(lastPoint.close)
+        };
+      }
+
+      // Store recent closed closes and previous EMA5 for accurate live indicator updates
+      const allCloses = displayCandleData.map((c: any) => Number(c.close));
+      recentClosesRef.current = allCloses.slice(Math.max(0, allCloses.length - 20));
+      if (displayMa5.length >= 2) {
+        prevEma5Ref.current = Number(displayMa5[displayMa5.length - 2].value);
+      } else if (displayMa5.length === 1) {
+        prevEma5Ref.current = Number(displayMa5[0].value);
+      } else {
+        prevEma5Ref.current = 0;
       }
 
       if (chartRef.current) {
@@ -745,6 +799,8 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
       lastTimeframeRef.current = chartData.timeframe;
       lastRangeRef.current = chartData.range;
       lastChartTypeRef.current = chartType;
+      lastIsMockRef.current = chartData.isMock;
+      lastChartDataRef.current = chartData;
     } else {
       if (!isNaN(currentPrice) && currentPrice > 0 && isMarketOpen) {
         const intervalSeconds = range === "1M" ? 86400 : timeframe * 60;
@@ -754,6 +810,13 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
         
         let candle = currentCandleRef.current;
         if (!candle || currentTime > candle.time) {
+          if (candle && recentClosesRef.current.length > 0) {
+            const mult5 = 2 / (5 + 1);
+            prevEma5Ref.current = prevEma5Ref.current > 0
+              ? (candle.close - prevEma5Ref.current) * mult5 + prevEma5Ref.current
+              : candle.close;
+            recentClosesRef.current = [...recentClosesRef.current.slice(-19), candle.close];
+          }
           const openPrice = candle ? candle.close : currentPrice;
           candle = {
             time: currentTime,
@@ -786,17 +849,27 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
           });
         }
 
-        if (ma5SeriesRef.current) ma5SeriesRef.current.update({ time: candle.time as any, value: Math.round(candle.close * 100) / 100 });
-        if (ma20SeriesRef.current) ma20SeriesRef.current.update({ time: candle.time as any, value: Math.round(candle.close * 100) / 100 });
+        // Update live EMA5 and SMA20 accurately instead of plotting raw close price
+        const mult5 = 2 / (5 + 1);
+        const liveEma5 = prevEma5Ref.current > 0
+          ? (candle.close - prevEma5Ref.current) * mult5 + prevEma5Ref.current
+          : candle.close;
+        const smaWindow = [...recentClosesRef.current.slice(-19), candle.close];
+        const liveSma20 = smaWindow.reduce((a, b) => a + b, 0) / smaWindow.length;
 
-        // Update High/Low Lines dynamically on new highs/lows
-        if (currentPrice > todayHighValRef.current) {
-          todayHighValRef.current = currentPrice;
+        if (ma5SeriesRef.current) ma5SeriesRef.current.update({ time: candle.time as any, value: Math.round(liveEma5 * 100) / 100 });
+        if (ma20SeriesRef.current) ma20SeriesRef.current.update({ time: candle.time as any, value: Math.round(liveSma20 * 100) / 100 });
+
+        // Update High/Low Lines dynamically on new highs/lows (preferring broker High/Low for options)
+        const targetHigh = (!isIndex && brokerHigh && brokerHigh > 0) ? Math.max(brokerHigh, currentPrice) : currentPrice;
+        const targetLow = (!isIndex && brokerLow && brokerLow > 0) ? Math.min(brokerLow, currentPrice) : currentPrice;
+        if (targetHigh > todayHighValRef.current) {
+          todayHighValRef.current = targetHigh;
           if (todayHighLineRef.current) {
             candleSeriesRef.current.removePriceLine(todayHighLineRef.current);
           }
           todayHighLineRef.current = candleSeriesRef.current.createPriceLine({
-            price: currentPrice,
+            price: targetHigh,
             color: "rgba(22, 163, 74, 0.55)",
             lineWidth: 1.5,
             lineStyle: 2,
@@ -804,13 +877,13 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
             title: "📈 TODAY'S HIGH"
           });
         }
-        if (currentPrice < todayLowValRef.current && currentPrice > 0) {
-          todayLowValRef.current = currentPrice;
+        if (targetLow < todayLowValRef.current && targetLow > 0) {
+          todayLowValRef.current = targetLow;
           if (todayLowLineRef.current) {
             candleSeriesRef.current.removePriceLine(todayLowLineRef.current);
           }
           todayLowLineRef.current = candleSeriesRef.current.createPriceLine({
-            price: currentPrice,
+            price: targetLow,
             color: "rgba(220, 38, 38, 0.55)",
             lineWidth: 1.5,
             lineStyle: 2,
@@ -871,7 +944,7 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
       lastDrawnEntryPriceRef.current = 0;
     }
 
-  }, [chartData, currentPrice, chartType, activeBotTrade, brokerHigh, brokerLow]);
+  }, [chartData, currentPrice, chartType, activeBotTrade, brokerHigh, brokerLow, isMarketOpen]);
 
   return (
     <div className="w-full h-full relative bg-white flex flex-col">
@@ -882,6 +955,11 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
           <span className="text-green-600 font-extrabold text-xs tracking-wider uppercase">
             LIVE TICK: {activeSymbol.replace("NIFTY50", "NIFTY")} @ ₹{currentPrice.toFixed(2)}
           </span>
+          {chartData?.isMock && (
+            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-bold">
+              Fallback candles — retrying live…
+            </span>
+          )}
         </div>
         
         <div className="flex items-center space-x-3">

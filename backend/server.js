@@ -2656,10 +2656,9 @@ async function formatOptionCandlesIfNeeded(indexCandles, symbol) {
     const dte = parseDteFromSymbol(symbol);
     const iv = parsed.scripName === "BANKNIFTY" ? 0.16 : 0.13;
 
-    // Fetch real LTP for offset anchoring
+    // Fetch real LTP for offset anchoring (using findScripItem for holiday-shifted expiries)
     let realLtp = 0;
-    const key = `${parsed.scripName}_${parsed.scripExpiry}_${parsed.strike}_${parsed.type}`;
-    const item = scripMap[key];
+    const item = findScripItem(parsed.scripName, parsed.scripExpiry, parsed.strike, parsed.type);
     if (item) {
         let cached = optionQuotesCache[item.token];
         const isStale = !cached || (checkIsMarketOpen() && (Date.now() - cached.timestamp > 5000));
@@ -2712,22 +2711,41 @@ async function formatOptionCandlesIfNeeded(indexCandles, symbol) {
     return calculatedCandles;
 }
 
+const historicalInFlight = {};
+
+function normalizeAndSortCandles(rawCandles) {
+    const byTime = new Map();
+    for (const c of rawCandles) {
+        const time = Math.floor(new Date(c[0]).getTime() / 1000);
+        const open = Number(c[1]);
+        const high = Number(c[2]);
+        const low = Number(c[3]);
+        const close = Number(c[4]);
+        if (!Number.isFinite(time) || !Number.isFinite(open) || !Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(close)) {
+            continue;
+        }
+        byTime.set(time, { time, open, high, low, close });
+    }
+    return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+}
+
 // GET REAL HISTORICAL CANDLES FOR INDEX OR OPTION
 app.get('/api/historical-candles', async (req, res) => {
+    const { symbol, timeframe, range } = req.query;
+    if (!symbol) return res.status(400).json({ error: "Symbol required" });
+
+    const tf = parseInt(timeframe) || 5;
+    const rng = range || 'Y';
+
+    let underlying = String(symbol).split(' ')[0].toUpperCase();
+    if (underlying === 'NIFTY') underlying = 'NIFTY50';
+    if (!['NIFTY50', 'BANKNIFTY', 'SENSEX'].includes(underlying)) {
+        underlying = 'NIFTY50';
+    }
+
+    const cacheKey = `${underlying}_${tf}_${rng}`;
+
     try {
-        const { symbol, timeframe, range } = req.query;
-        if (!symbol) return res.status(400).json({ error: "Symbol required" });
-
-        const tf = parseInt(timeframe) || 5;
-        const rng = range || 'Y';
-
-        let underlying = symbol.split(' ')[0].toUpperCase();
-        if (underlying === 'NIFTY') underlying = 'NIFTY50';
-        if (!['NIFTY50', 'BANKNIFTY', 'SENSEX'].includes(underlying)) {
-            underlying = 'NIFTY50';
-        }
-
-        const cacheKey = `${underlying}_${tf}_${rng}`;
         const cached = historicalCache[cacheKey];
         const cacheLimit = checkIsMarketOpen() ? (3 * 60 * 1000) : (30 * 60 * 1000); // 3 mins when open, 30 min when closed
         if (cached && (Date.now() - cached.timestamp < cacheLimit)) {
@@ -2746,71 +2764,72 @@ app.get('/api/historical-candles', async (req, res) => {
             else if (tf === 30) interval = 'THIRTY_MINUTE';
         }
 
-        const dateRange = getISTDateTimeStrings(rng);
-        const indexConfig = INDEX_TOKENS[underlying];
+        // Deduplicate concurrent upstream Angel One calls for the same cacheKey
+        if (!historicalInFlight[cacheKey]) {
+            historicalInFlight[cacheKey] = (async () => {
+                const dateRange = getISTDateTimeStrings(rng);
+                const indexConfig = INDEX_TOKENS[underlying];
 
-        if (!angelJwtToken) {
-            await angelLogin();
-        }
-
-        if (!angelJwtToken) {
-            throw new Error("Angel One session token is missing");
-        }
-
-        console.log(`📡 Fetching historical candles from Angel One for ${underlying} (${interval}, ${dateRange.fromStr} to ${dateRange.toStr})...`);
-        const response = await axios.post(
-            'https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData',
-            {
-                exchange: indexConfig.exch,
-                symboltoken: indexConfig.token,
-                interval: interval,
-                fromdate: dateRange.fromStr,
-                todate: dateRange.toStr
-            },
-            {
-                headers: {
-                    'Authorization': `Bearer ${angelJwtToken}`,
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                    'X-UserType': 'USER',
-                    'X-SourceID': 'WEB',
-                    'X-PrivateKey': process.env.ANGEL_API_KEY,
-                    'X-ClientLocalIP': '192.168.1.1',
-                    'X-ClientPublicIP': '106.202.70.114',
-                    'X-MACAddress': '00:00:00:00:00:00'
+                if (!angelJwtToken) {
+                    await angelLogin();
                 }
-            }
-        );
 
-        if (response.data && response.data.status && response.data.data) {
-            const rawCandles = response.data.data;
-            const indexCandles = rawCandles.map(c => {
-                const time = Math.floor(new Date(c[0]).getTime() / 1000);
-                return {
-                    time,
-                    open: c[1],
-                    high: c[2],
-                    low: c[3],
-                    close: c[4]
-                };
+                if (!angelJwtToken) {
+                    throw new Error("Angel One session token is missing");
+                }
+
+                console.log(`📡 Fetching historical candles from Angel One for ${underlying} (${interval}, ${dateRange.fromStr} to ${dateRange.toStr})...`);
+                const response = await axios.post(
+                    'https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData',
+                    {
+                        exchange: indexConfig.exch,
+                        symboltoken: indexConfig.token,
+                        interval: interval,
+                        fromdate: dateRange.fromStr,
+                        todate: dateRange.toStr
+                    },
+                    {
+                        headers: {
+                            'Authorization': `Bearer ${angelJwtToken}`,
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-UserType': 'USER',
+                            'X-SourceID': 'WEB',
+                            'X-PrivateKey': process.env.ANGEL_API_KEY,
+                            'X-ClientLocalIP': '192.168.1.1',
+                            'X-ClientPublicIP': '106.202.70.114',
+                            'X-MACAddress': '00:00:00:00:00:00'
+                        },
+                        timeout: 12000
+                    }
+                );
+
+                if (response.data && response.data.status && Array.isArray(response.data.data) && response.data.data.length > 0) {
+                    const indexCandles = normalizeAndSortCandles(response.data.data);
+                    if (indexCandles.length === 0) {
+                        throw new Error("No valid historical candles after normalization");
+                    }
+                    historicalCache[cacheKey] = {
+                        data: indexCandles,
+                        timestamp: Date.now()
+                    };
+                    return indexCandles;
+                } else {
+                    console.warn(`⚠️ Angel One historical API failed:`, response.data);
+                    checkIfTokenInvalid(response);
+                    throw new Error(response.data?.message || "Failed to fetch historical data");
+                }
+            })().finally(() => {
+                delete historicalInFlight[cacheKey];
             });
-
-            historicalCache[cacheKey] = {
-                data: indexCandles,
-                timestamp: Date.now()
-            };
-
-            const formatted = await formatOptionCandlesIfNeeded(indexCandles, symbol);
-            return res.json(formatted);
-        } else {
-            console.warn(`⚠️ Angel One historical API failed:`, response.data);
-            checkIfTokenInvalid(response);
-            throw new Error(response.data?.message || "Failed to fetch historical data");
         }
+
+        const indexCandles = await historicalInFlight[cacheKey];
+        const formatted = await formatOptionCandlesIfNeeded(indexCandles, symbol);
+        return res.json(formatted);
     } catch (err) {
         checkIfTokenInvalid(err);
-        console.error(`❌ Historical candles fetch error:`, err.message);
-        const cacheKey = `${underlying}_${tf}_${rng}`;
+        console.error(`❌ Historical candles fetch error (${cacheKey}):`, err.message);
         const staleCached = historicalCache[cacheKey];
         if (staleCached && staleCached.data && staleCached.data.length > 0) {
             console.log(`♻️ Returning stale cached candles (${staleCached.data.length}) to prevent chart glitch.`);
@@ -3430,33 +3449,30 @@ function calculateATR(candles, period = 14) {
 }
 
 function generateSignalGainz(rsi, prices, symbol, candles = []) {
-    if (prices.length < 50) return "WAIT";
-    
-    const ema9  = calculateEMA(prices, 9);
-    const ema20 = calculateEMA(prices, 20); // 20 EMA is our dynamic VWAP proxy
-    const ema21 = calculateEMA(prices, 21);
-    const ema50 = calculateEMA(prices, 50);
+    if (!prices || prices.length < 51) return "WAIT";
+
+    const prevPrices = prices.slice(0, prices.length - 1);
+    // calculateEMA returns a single numeric value (latest EMA), NOT an array
+    const currentEma9 = calculateEMA(prices, 9);
+    const prevEma9 = calculateEMA(prevPrices, 9);
+    const currentEma20 = calculateEMA(prices, 20); // 20 EMA is our dynamic VWAP proxy
+    const currentEma21 = calculateEMA(prices, 21);
+    const currentEma50 = calculateEMA(prices, 50);
 
     const currentClose = prices[prices.length - 1];
     const prevClose = prices[prices.length - 2];
-    
+
     const currentLow = candles && candles.length >= 1 ? candles[candles.length - 1].low : currentClose;
     const prevLow = candles && candles.length >= 2 ? candles[candles.length - 2].low : prevClose;
 
     const currentHigh = candles && candles.length >= 1 ? candles[candles.length - 1].high : currentClose;
     const prevHigh = candles && candles.length >= 2 ? candles[candles.length - 2].high : prevClose;
-    
-    const currentEma9 = ema9[ema9.length - 1];
-    const prevEma9 = ema9[ema9.length - 2];
-    const currentEma20 = ema20[ema20.length - 1];
-    const currentEma21 = ema21[ema21.length - 1];
-    const currentEma50 = ema50[ema50.length - 1];
 
     const d = new Date();
     const utc = d.getTime() + (d.getTimezoneOffset() * 60000);
     const ist = new Date(utc + (3600000 * 5.5));
     const timeVal = ist.getHours() * 100 + ist.getMinutes();
-    
+
     // We only execute trend pullback after morning rush (10:00 - 15:28)
     if (timeVal < 1000 || timeVal > 1528) return "WAIT";
 
@@ -3465,31 +3481,31 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
     const isBearishTrend = (currentEma9 < currentEma21 && currentEma21 < currentEma50);
 
     if (isBullishTrend) {
-        // Support Check: Price is near EMA 20 OR near EMA 21 / EMA 9 fast momentum zone
+        // Support Check: Price pulled back near EMA 20 / EMA 21 / EMA 9 fast momentum zone
         const isNearSupport = (Math.abs(currentClose - currentEma20) / currentClose < 0.0028) ||
                               (Math.abs(currentClose - currentEma21) / currentClose < 0.0022) ||
                               (Math.abs(prevClose - prevEma9) / prevClose < 0.0018) ||
                               (prevLow <= prevEma9) ||
                               (currentLow <= currentEma9);
-        // Trigger: Crosses back or rebounds/bounces above EMA 9 (including wick dips)
-        const isBounceOrCross = (prevClose <= prevEma9) || (prevLow <= prevEma9) || (currentClose <= currentEma9) || (currentLow <= currentEma9);
+        // Trigger: Rebounds/bounces back above EMA 9 (avoid chasing extreme overbought RSI >= 72)
+        const isBounceOrCross = (prevClose <= prevEma9) || (prevLow <= prevEma9) || (currentLow <= currentEma9);
         const isValidRebound = isBounceOrCross && (currentClose > currentEma9);
-        if (isNearSupport && isValidRebound && rsi > 46) {
+        if (isNearSupport && isValidRebound && rsi > 46 && rsi < 72) {
             return "BUY (EMA Pullback)";
         }
     }
 
     if (isBearishTrend) {
-        // Resistance Check: Price is near EMA 20 OR near EMA 21 / EMA 9 fast momentum zone
+        // Resistance Check: Price pulled back near EMA 20 / EMA 21 / EMA 9 fast momentum zone
         const isNearResistance = (Math.abs(currentClose - currentEma20) / currentClose < 0.0028) ||
                                 (Math.abs(currentClose - currentEma21) / currentClose < 0.0022) ||
                                 (Math.abs(prevClose - prevEma9) / prevClose < 0.0018) ||
                                 (prevHigh >= prevEma9) ||
                                 (currentHigh >= currentEma9);
-        // Trigger: Crosses back or rejects below EMA 9 (including wick touches)
-        const isRejectionOrCross = (prevClose >= prevEma9) || (prevHigh >= prevEma9) || (currentClose >= currentEma9) || (currentHigh >= currentEma9);
+        // Trigger: Rejects/drops back below EMA 9 (avoid chasing extreme oversold RSI <= 28)
+        const isRejectionOrCross = (prevClose >= prevEma9) || (prevHigh >= prevEma9) || (currentHigh >= currentEma9);
         const isValidDrop = isRejectionOrCross && (currentClose < currentEma9);
-        if (isNearResistance && isValidDrop && rsi < 54) {
+        if (isNearResistance && isValidDrop && rsi < 54 && rsi > 28) {
             return "SELL (EMA Pullback)";
         }
     }
@@ -4036,22 +4052,26 @@ const globalUpdateInterval = setInterval(async () => {
         let slPct5ema = 15;
 
         if (open) {
+            const activeCandles = [
+                ...(curState.candles || []),
+                {
+                    open: curState.currentCandleOpen ?? price,
+                    high: Math.max(curState.currentCandleHigh ?? price, price),
+                    low: Math.min(curState.currentCandleLow ?? price, price),
+                    close: price
+                }
+            ];
             signal = generateSignal(rsi, activeHistory, symbol);
-            signalGainz = generateSignalGainz(rsi, activeHistory, symbol);
+            signalGainz = generateSignalGainz(rsi, activeHistory, symbol, activeCandles);
 
-            // Compute indicators needed for 5EMA family
-            if (curState.history.length >= 5 && curState.candles.length >= 1) {
-                const ema5Arr = calculateEMA(curState.history, 5);
-                const ema9Arr = calculateEMA(curState.history, 9);
-                const ema21Arr = calculateEMA(curState.history, 21);
-                const ema50Arr = calculateEMA(curState.history, 50);
-                const atrArr = calculateATR(curState.candles || [], 14);
-
-                const ema5 = ema5Arr[ema5Arr.length - 1];
-                const ema9 = ema9Arr[ema9Arr.length - 1];
-                const ema21 = ema21Arr[ema21Arr.length - 1];
-                const ema50 = ema50Arr[ema50Arr.length - 1];
-                const activeAtr = atrArr[atrArr.length - 1] || (symbol === "BANKNIFTY" ? 45 : (symbol === "SENSEX" ? 50 : 15));
+            // Compute indicators needed for Trend Pullback, Trend Rider & 5EMA family
+            if (curState.history.length >= 50 && curState.candles.length >= 1) {
+                // calculateEMA and calculateATR return single numeric values, NOT arrays
+                const ema5 = calculateEMA(curState.history, 5);
+                const ema9 = calculateEMA(curState.history, 9);
+                const ema21 = calculateEMA(curState.history, 21);
+                const ema50 = calculateEMA(curState.history, 50);
+                const activeAtr = calculateATR(curState.candles || [], 14) || (symbol === "BANKNIFTY" ? 45 : (symbol === "SENSEX" ? 50 : 15));
 
                 const lastCandle = curState.candles[curState.candles.length - 1];
 
@@ -4064,11 +4084,11 @@ const globalUpdateInterval = setInterval(async () => {
                         const pullbackToEma = lastCandle.low <= (ema9 + 0.8 * activeAtr);
                         const notBreakout = lastCandle.close > ema9;
                         const confirmation = price > lastCandle.high;
-                        const rsiOk = rsi >= 38;
+                        const rsiOk = rsi >= 45 && rsi <= 72;
                         if (pullbackToEma && notBreakout && confirmation && rsiOk) {
                             signal = "BUY (Trend Pullback Re-entry)";
                         } else {
-                            // Trend Rider Breakout (runs even without pullback)
+                            // Trend Rider Breakout (runs even without pullback, with RSI exhaustion guard)
                             const isBreakout = price > lastCandle.high;
                             const notTooFar = price <= (ema9 + 3.0 * activeAtr);
                             if (isBreakout && notTooFar && rsiOk) {
@@ -4079,11 +4099,11 @@ const globalUpdateInterval = setInterval(async () => {
                         const pullbackToEma = lastCandle.high >= (ema9 - 0.8 * activeAtr);
                         const notBreakout = lastCandle.close < ema9;
                         const confirmation = price < lastCandle.low;
-                        const rsiOk = rsi <= 62;
+                        const rsiOk = rsi <= 55 && rsi >= 28;
                         if (pullbackToEma && notBreakout && confirmation && rsiOk) {
                             signal = "SELL (Trend Pullback Re-entry)";
                         } else {
-                            // Trend Rider Breakout (runs even without pullback)
+                            // Trend Rider Breakout (runs even without pullback, with RSI exhaustion guard)
                             const isBreakout = price < lastCandle.low;
                             const notTooFar = price >= (ema9 - 3.5 * activeAtr);
                             if (isBreakout && notTooFar && rsiOk) {
@@ -4505,7 +4525,7 @@ function runBlackScholes(spot, strike, dte, isCall, iv) {
 if (process.env.NODE_ENV !== 'production') {
     setInterval(() => {
         const https = require('https');
-        https.get('https://securetrade-n3qh.onrender.com/api/options-expiries', (res) => {
+        https.get('https://securetrade-n3qh.onrender.com/api/options-expiries?symbol=NIFTY50', (res) => {
             console.log(`💓 [Keep-Alive] Pinged Render production server successfully. Status: ${res.statusCode}`);
         }).on('error', (err) => {
             console.error('❌ [Keep-Alive] Ping failed:', err.message);
