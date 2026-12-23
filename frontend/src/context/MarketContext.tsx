@@ -427,6 +427,21 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               bot.current.lastTradeWasLoss = (Number(closedTrade.pnl || 0) < 0);
               console.log(`🤖 [Bot Init] Last closed trade ${closedTrade.symbol} P&L: ₹${closedTrade.pnl}. lastTradeWasLoss initialized to: ${bot.current.lastTradeWasLoss}`);
             }
+
+            // Initialize today's realized P&L & peak profit lock state (IST date)
+            const todayIst = getTodayIstDateStr();
+            const todayClosedPnl = data
+              .filter((t: any) => {
+                if (t.status === 'open' || (t.symbol || "").startsWith("KYC_CFG")) return false;
+                const ts = t.exitTime || t.timestamp || t.createdAt;
+                if (!ts) return false;
+                const dt = new Date(ts);
+                const istDate = new Date(dt.getTime() + (dt.getTimezoneOffset() * 60000) + (3600000 * 5.5)).toISOString().split("T")[0];
+                return istDate === todayIst;
+              })
+              .reduce((sum: number, t: any) => sum + Number(t.pnl || 0), 0);
+
+            syncDayProfitLock(bot.current, todayIst, todayClosedPnl);
           }
         }
       } catch (e) {
@@ -527,7 +542,59 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     zhTargetPct: 55,
     zhSlPct: 80,
     zhHasRecommendedAveraging: false,
+    // Daily Trailing Profit Lock tracking (protects green days from giving back all profits)
+    dayLockDate: "",
+    dayRealizedPnl: 0,
+    dayPeakPnl: 0,
+    dayProfitLockTriggered: false,
   });
+
+  const getTodayIstDateStr = () => {
+    const now = new Date();
+    const ist = new Date(now.getTime() + (now.getTimezoneOffset() * 60000) + (3600000 * 5.5));
+    return ist.toISOString().split("T")[0];
+  };
+
+  const syncDayProfitLock = (b: typeof bot.current, todayIst: string, realizedPnl?: number) => {
+    if (b.dayLockDate !== todayIst) {
+      b.dayLockDate = todayIst;
+      b.dayRealizedPnl = 0;
+      b.dayPeakPnl = 0;
+      b.dayProfitLockTriggered = false;
+      try {
+        const saved = localStorage.getItem("st_day_profit_lock");
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed.date === todayIst) {
+            b.dayPeakPnl = Number(parsed.peakPnl || 0);
+            b.dayRealizedPnl = Number(parsed.realizedPnl || 0);
+            b.dayProfitLockTriggered = Boolean(parsed.locked);
+          }
+        }
+      } catch {}
+    }
+    if (typeof realizedPnl === "number") {
+      b.dayRealizedPnl = realizedPnl;
+      if (b.dayRealizedPnl > b.dayPeakPnl) b.dayPeakPnl = b.dayRealizedPnl;
+      if (b.dayPeakPnl >= 3000 && b.dayRealizedPnl <= b.dayPeakPnl * 0.65) {
+        b.dayProfitLockTriggered = true;
+      }
+      try {
+        localStorage.setItem("st_day_profit_lock", JSON.stringify({
+          date: todayIst,
+          peakPnl: b.dayPeakPnl,
+          realizedPnl: b.dayRealizedPnl,
+          locked: b.dayProfitLockTriggered,
+        }));
+      } catch {}
+    }
+  };
+
+  const recordDayTradePnl = (b: typeof bot.current, rupeePnl: number) => {
+    const todayIst = getTodayIstDateStr();
+    syncDayProfitLock(b, todayIst);
+    syncDayProfitLock(b, todayIst, b.dayRealizedPnl + rupeePnl);
+  };
 
   useEffect(() => {
     bot.current.active = isAutoTradeActive;
@@ -1288,6 +1355,20 @@ export function MarketProvider({ children }: { children: ReactNode }) {
 
                 let targetHit = false;
                 let slHit = false;
+                let trailingSlHit = false;
+
+                // Per-Trade Trailing Stop-Loss (locks profit once trade moves in our favor)
+                const isBotTrade = t.symbol === b.entrySymbol || t.symbol === b.entrySymbol2;
+                let trailingSlFloor: number | null = null;
+                if (isBotTrade && userSlPrice === null) {
+                  if (peakPnlPercent >= 30) trailingSlFloor = peakPnlPercent - 10;
+                  else if (peakPnlPercent >= 20) trailingSlFloor = 10;
+                  else if (peakPnlPercent >= 12) trailingSlFloor = 0;
+
+                  if (trailingSlFloor !== null && pnlPercent <= trailingSlFloor) {
+                    trailingSlHit = true;
+                  }
+                }
 
                 // Stop Loss Exit Logic:
                 if (userSlPrice !== null) {
@@ -1295,7 +1376,6 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   slHit = userSlPrice > 0 && currentPremium <= userSlPrice;
                 } else {
                   // If no limits exist, only apply default strategy SL if it is a bot-entered trade
-                  const isBotTrade = t.symbol === b.entrySymbol || t.symbol === b.entrySymbol2;
                   slHit = isBotTrade && pnlPercent <= -maxSl;
                 }
 
@@ -1310,11 +1390,9 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                     }
                   } else {
                     // Fallback to default target percent check ONLY if it is a bot-entered trade
-                    const isBotTrade = t.symbol === b.entrySymbol || t.symbol === b.entrySymbol2;
                     targetHit = isBotTrade && pnlPercent >= maxTarget;
                   }
                 } catch {
-                  const isBotTrade = t.symbol === b.entrySymbol || t.symbol === b.entrySymbol2;
                   targetHit = isBotTrade && pnlPercent >= maxTarget;
                 }
 
@@ -1322,9 +1400,15 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 const nowTime = new Date();
                 const isSquareOffTime = (nowTime.getHours() > 15) || (nowTime.getHours() === 15 && nowTime.getMinutes() >= 15);
 
-                if (targetHit || slHit || isSquareOffTime) {
+                if (targetHit || trailingSlHit || slHit || isSquareOffTime) {
                   const isTarget = targetHit;
-                  const exitReason = isSquareOffTime && !targetHit && !slHit ? "⏰ 3:15 PM Square-off" : isTarget ? "🎯 Target" : "🚨 Stop-Loss";
+                  const exitReason = isSquareOffTime && !targetHit && !trailingSlHit && !slHit
+                    ? "⏰ 3:15 PM Square-off"
+                    : trailingSlHit
+                      ? "🛡️ Trailing SL"
+                      : isTarget
+                        ? "🎯 Target"
+                        : "🚨 Stop-Loss";
                   setBotStatus(`${exitReason} Hit! Selling ${t.symbol} @ ₹${currentPremium.toFixed(2)} (${pnlPercent >= 0 ? "+" : ""}${pnlPercent.toFixed(1)}%)`);
                   
                   // SYNCHRONOUSLY CLEAR POSITION STATE TO PREVENT WEB SOCKET TICK RACE CONDITIONS
@@ -1340,11 +1424,15 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                     b.maxPremium2 = 0;
                   }
 
+                  const exitedQty = (t.id === 1 ? b.maxLots : b.maxLots2) * posConfig.lotSize;
+                  const rupeePnl = (currentPremium - t.entryPrice) * exitedQty;
+
                   await closePosition();
                   setBotNotification(null);
                   b.lastTradedSymbol = getIndexAndDirection(t.symbol);
                   b.lastExitTime = Date.now();
                   b.lastTradeWasLoss = pnlPercent < 0;
+                  recordDayTradePnl(b, rupeePnl);
 
                   // Send SMS Notification Alert on exit
                   const exitMessage = `✅ [SecureTrade Alert] ${isTarget ? "🎯 Target" : "🚨 Stop-Loss"} Hit! Closed ${t.symbol} @ Suggested price ₹${currentPremium.toFixed(2)} (${pnlPercent >= 0 ? "+" : ""}${pnlPercent.toFixed(1)}% P&L).`;
@@ -1499,12 +1587,16 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   setBotStatus(`⚡ Zero-Hero ${reasonLabel} Hit! Selling ${b.zhEntrySymbol} @ ₹${currentPremium.toFixed(2)} (${pnlPercent >= 0 ? "+" : ""}${pnlPercent.toFixed(1)}%)`);
                   
                   // SYNCHRONOUSLY CLEAR STATE BEFORE AWAIT TO PREVENT WEB SOCKET TICK RACE CONDITIONS
+                  const savedZhEntryPrice = b.zhEntryPrice;
+                  const savedZhSymbol = b.zhEntrySymbol;
                   b.hasZeroHeroPosition = false;
                   b.zhEntryPrice = 0;
 
                   await closePosition();
-                  b.lastTradedSymbol = getIndexAndDirection(b.zhEntrySymbol);
+                  b.lastTradedSymbol = getIndexAndDirection(savedZhSymbol);
                   b.lastExitTime = Date.now();
+                  b.lastTradeWasLoss = pnlPercent < 0;
+                  recordDayTradePnl(b, (currentPremium - savedZhEntryPrice) * (b.zhMaxLots * posConfig.lotSize));
                   b.cooldown = true;
                   lastActionTime.current = Date.now();
                   
@@ -1530,8 +1622,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         const isGlobalCooldownActive = (Date.now() - lastResolvedEntryTime.current) < 60000;
         const canRunSignalScan = (Date.now() - lastSignalScanTimeRef.current) >= 2500 && !isScanningSignalsRef.current;
 
+        // Daily Trailing Profit Lock check (resets automatically on new IST date)
+        syncDayProfitLock(b, getTodayIstDateStr());
+        if (openStatus && b.active && b.dayProfitLockTriggered) {
+          setBotStatus(`🔒 Daily Profit Lock Active! Peak: ₹${b.dayPeakPnl.toFixed(0)} | Protected: ₹${b.dayRealizedPnl.toFixed(0)} — Trading paused for today.`);
+        }
+
         // Only scan for signals and show popup alerts when the market is open and bot is active
-        if (openStatus && b.active && !isGlobalCooldownActive && !b.waitingForUser && !b.cooldown && canRunSignalScan) {
+        if (openStatus && b.active && !b.dayProfitLockTriggered && !isGlobalCooldownActive && !b.waitingForUser && !b.cooldown && canRunSignalScan) {
           isScanningSignalsRef.current = true;
           lastSignalScanTimeRef.current = Date.now();
           try {
@@ -1882,6 +1980,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                             b.lastTradedSymbol = getIndexAndDirection(savedEntrySymbol2);
                             b.lastExitTime = Date.now();
                             b.lastTradeWasLoss = pnl2 < 0;
+                            recordDayTradePnl(b, (exitPremium2 - savedEntryPrice2) * totalShares2);
                             const earlyExitMessage2 = `⚠️ [SecureTrade Alert] Early Reversal Exit! Closed ${savedEntrySymbol2} @ Suggested price ₹${exitPremium2.toFixed(2)} (${pnl2 >= 0 ? "+" : ""}${pnl2.toFixed(1)}% P&L) due to trend shift.`;
                             fetch("https://securetrade-n3qh.onrender.com/api/send-sms", {
                               method: "POST",
@@ -1975,6 +2074,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                             b.lastTradedSymbol = getIndexAndDirection(savedEntrySymbol);
                             b.lastExitTime = Date.now();
                             b.lastTradeWasLoss = pnl < 0;
+                            recordDayTradePnl(b, (exitPremium - savedEntryPrice) * totalShares);
                             const earlyExitMessage = `⚠️ [SecureTrade Alert] Early Reversal Exit! Closed ${savedEntrySymbol} @ Suggested price ₹${exitPremium.toFixed(2)} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(1)}% P&L) due to trend shift.`;
                             fetch("https://securetrade-n3qh.onrender.com/api/send-sms", {
                               method: "POST",
