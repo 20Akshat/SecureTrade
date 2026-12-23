@@ -521,6 +521,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     hasRecommendedAveraging2: false,
     maxPremium1: 0,
     maxPremium2: 0,
+    trailingStage1: 0,
+    trailingStage2: 0,
 
     lastTradedSymbol: "",
     lastExitTime: 0,
@@ -1357,16 +1359,54 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 let slHit = false;
                 let trailingSlHit = false;
 
-                // Per-Trade Trailing Stop-Loss (locks profit once trade moves in our favor)
+                // Per-Trade Auto Trailing Stop-Loss (updates st_active_limits + notifies + auto-exits)
                 const isBotTrade = t.symbol === b.entrySymbol || t.symbol === b.entrySymbol2;
                 let trailingSlFloor: number | null = null;
-                if (isBotTrade && userSlPrice === null) {
-                  if (peakPnlPercent >= 30) trailingSlFloor = peakPnlPercent - 10;
-                  else if (peakPnlPercent >= 20) trailingSlFloor = 10;
-                  else if (peakPnlPercent >= 12) trailingSlFloor = 0;
+                let newStage = 0;
+                if (isBotTrade) {
+                  if (peakPnlPercent >= 30) {
+                    trailingSlFloor = peakPnlPercent - 10;
+                    newStage = 3;
+                  } else if (peakPnlPercent >= 20) {
+                    trailingSlFloor = 10;
+                    newStage = 2;
+                  } else if (peakPnlPercent >= 12) {
+                    trailingSlFloor = 0;
+                    newStage = 1;
+                  }
 
-                  if (trailingSlFloor !== null && pnlPercent <= trailingSlFloor) {
-                    trailingSlHit = true;
+                  if (trailingSlFloor !== null) {
+                    const trailingSlPrice = parseFloat((t.entryPrice * (1 + trailingSlFloor / 100)).toFixed(2));
+                    if (userSlPrice === null || trailingSlPrice > userSlPrice) {
+                      userSlPrice = trailingSlPrice;
+                      try {
+                        const storedLimits = localStorage.getItem("st_active_limits");
+                        const limits = storedLimits ? JSON.parse(storedLimits) : {};
+                        if (limits[t.symbol]) {
+                          limits[t.symbol].sl = trailingSlPrice;
+                          localStorage.setItem("st_active_limits", JSON.stringify(limits));
+                          setActiveLimits({ ...limits });
+                        }
+                      } catch {}
+                    }
+
+                    const prevStage = t.id === 1 ? b.trailingStage1 : b.trailingStage2;
+                    if (newStage > prevStage) {
+                      if (t.id === 1) b.trailingStage1 = newStage;
+                      else b.trailingStage2 = newStage;
+                      const stageMsg = newStage === 1
+                        ? `Cost-to-Cost (0%)`
+                        : newStage === 2
+                          ? `+10% Profit Locked`
+                          : `Peak -10% Dynamic Trail`;
+                      setBotStatus(`🛡️ SL Trailed Automatically! ${t.symbol} SL moved to ₹${trailingSlPrice.toFixed(2)} (${stageMsg})`);
+                      showBrowserNotification("SecureTrade: SL Trailed! 🛡️", `${t.symbol} SL auto-moved to ₹${trailingSlPrice.toFixed(2)} (${stageMsg})`);
+                      playVoiceAlert("Stop loss trailed!");
+                    }
+
+                    if (pnlPercent <= trailingSlFloor) {
+                      trailingSlHit = true;
+                    }
                   }
                 }
 
@@ -1417,11 +1457,13 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                     b.entryPrice = 0;
                     b.entrySymbol = "";
                     b.maxPremium1 = 0;
+                    b.trailingStage1 = 0;
                   } else {
                     b.hasSecondPosition = false;
                     b.entryPrice2 = 0;
                     b.entrySymbol2 = "";
                     b.maxPremium2 = 0;
+                    b.trailingStage2 = 0;
                   }
 
                   const exitedQty = (t.id === 1 ? b.maxLots : b.maxLots2) * posConfig.lotSize;
@@ -1943,6 +1985,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                         b.entryPrice2 = 0;
                         b.entrySymbol2 = "";
                         b.maxPremium2 = 0;
+                        b.trailingStage2 = 0;
 
                         try {
                           const configForExit2 = SYMBOL_CONFIG[symToScan] || SYMBOL_CONFIG.NIFTY50;
@@ -2035,6 +2078,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                         b.entryPrice = 0;
                         b.entrySymbol = "";
                         b.maxPremium1 = 0;
+                        b.trailingStage1 = 0;
 
                         try {
                           const configForExit = SYMBOL_CONFIG[symToScan] || SYMBOL_CONFIG.NIFTY50;
