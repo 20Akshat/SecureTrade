@@ -1681,8 +1681,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
           try {
           let scanSymbols = b.enabledSymbols || ["NIFTY50", "BANKNIFTY", "SENSEX"];
 
-          // 1. Scan for Zero-Hero (if Zero-Hero is enabled and we don't have a ZH position)
-          if (b.isZeroHeroActive && !b.hasZeroHeroPosition) {
+          // 1. Scan for Zero-Hero (only if NO position — neither Zero-Hero nor Normal — is currently open)
+          if (b.isZeroHeroActive && !b.hasZeroHeroPosition && !b.hasPosition && !b.hasSecondPosition) {
             let gotZH = false;
             for (const symToScan of scanSymbols) {
               if (gotZH) break;
@@ -1965,27 +1965,16 @@ export function MarketProvider({ children }: { children: ReactNode }) {
 
                         if (!isReversalConfirmed) {
                           console.log(`🛡️ [Trend Guard] Opposite signal ignored. Pullback detected on ${symToScan} but trend reversal not confirmed (RSI: ${rsi.toFixed(1)}, Price vs EMA9). Holding position.`);
-                          return;
+                          didReversalExit = true;
+                          continue;
                         }
-
-                        // Skip trend reversal early exit if user has set custom limits, but trigger alerts!
-                        try {
-                          const storedLimits = localStorage.getItem("st_active_limits");
-                          const limits = storedLimits ? JSON.parse(storedLimits) : {};
-                          if (limits[b.entrySymbol2]) {
-                            console.log(`🛡️ [Trend Guard] Custom limits active for ${b.entrySymbol2}. Bypassing early exit, but sending notification.`);
-                            setBotStatus(`🔄 Reversal Alert: Opposite trend detected on ${symToScan}! Consider manual square-off.`);
-                            showBrowserNotification("SecureTrade: Reversal Alert! 🔄", `Opposite trend detected on ${symToScan}. Custom limits remain active.`);
-                            playVoiceAlert("Trend reversal warning!");
-                            return;
-                          }
-                        } catch {}
 
                         // SYNCHRONOUSLY CLEAR STATE BEFORE FETCH TO PREVENT TICK RACE CONDITIONS
                         b.hasSecondPosition = false;
                         const savedEntrySymbol2 = b.entrySymbol2;
                         const savedEntryPrice2 = b.entryPrice2;
                         const savedMaxLots2 = b.maxLots2;
+                        const savedIsShort2 = b.isShort2;
                         b.entryPrice2 = 0;
                         b.entrySymbol2 = "";
                         b.maxPremium2 = 0;
@@ -2022,6 +2011,13 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                           if (exitRes2.ok) {
                             const exitData2 = await exitRes2.json();
                             updateBalanceRef.current(exitData2.newBalance);
+                            try {
+                              setActiveLimits(prev => {
+                                const next = { ...prev };
+                                delete next[savedEntrySymbol2];
+                                return next;
+                              });
+                            } catch {}
                             
                             const pnl2 = ((exitPremium2 - savedEntryPrice2) / savedEntryPrice2) * 100;
                             b.lastTradedSymbol = getIndexAndDirection(savedEntrySymbol2);
@@ -2037,9 +2033,21 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                               },
                               body: JSON.stringify({ message: earlyExitMessage2 })
                             }).catch(err => console.error("SMS Early Exit 2 Dispatch error:", err));
+                          } else {
+                            // Restore state if sell failed so opposite trade cannot open while position is still live
+                            b.hasSecondPosition = true;
+                            b.entrySymbol2 = savedEntrySymbol2;
+                            b.entryPrice2 = savedEntryPrice2;
+                            b.maxLots2 = savedMaxLots2;
+                            b.isShort2 = savedIsShort2;
                           }
                         } catch (err: any) {
                           console.error("Trend reversal early exit for position 2 failed:", err);
+                          b.hasSecondPosition = true;
+                          b.entrySymbol2 = savedEntrySymbol2;
+                          b.entryPrice2 = savedEntryPrice2;
+                          b.maxLots2 = savedMaxLots2;
+                          b.isShort2 = savedIsShort2;
                         }
                       }
                     }
@@ -2058,27 +2066,16 @@ export function MarketProvider({ children }: { children: ReactNode }) {
 
                         if (!isReversalConfirmed) {
                           console.log(`🛡️ [Trend Guard] Opposite signal ignored. Pullback detected on ${symToScan} but trend reversal not confirmed (RSI: ${rsi.toFixed(1)}, Price vs EMA9). Holding position.`);
-                          return;
+                          didReversalExit = true;
+                          continue;
                         }
-
-                        // Skip trend reversal early exit if user has set custom limits, but trigger alerts!
-                        try {
-                          const storedLimits = localStorage.getItem("st_active_limits");
-                          const limits = storedLimits ? JSON.parse(storedLimits) : {};
-                          if (limits[b.entrySymbol]) {
-                            console.log(`🛡️ [Trend Guard] Custom limits active for ${b.entrySymbol}. Bypassing early exit, but sending notification.`);
-                            setBotStatus(`🔄 Reversal Alert: Opposite trend detected on ${symToScan}! Consider manual square-off.`);
-                            showBrowserNotification("SecureTrade: Reversal Alert! 🔄", `Opposite trend detected on ${symToScan}. Custom limits remain active.`);
-                            playVoiceAlert("Trend reversal warning!");
-                            return;
-                          }
-                        } catch {}
 
                         // SYNCHRONOUSLY CLEAR STATE BEFORE FETCH TO PREVENT TICK RACE CONDITIONS
                         b.hasPosition = false;
                         const savedEntrySymbol = b.entrySymbol;
                         const savedEntryPrice = b.entryPrice;
                         const savedMaxLots = b.maxLots;
+                        const savedIsShort = b.isShort;
                         b.entryPrice = 0;
                         b.entrySymbol = "";
                         b.maxPremium1 = 0;
@@ -2117,6 +2114,13 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                           if (exitRes.ok) {
                             const exitData = await exitRes.json();
                             updateBalanceRef.current(exitData.newBalance);
+                            try {
+                              setActiveLimits(prev => {
+                                const next = { ...prev };
+                                delete next[savedEntrySymbol];
+                                return next;
+                              });
+                            } catch {}
                             
                             const pnl = ((exitPremium - savedEntryPrice) / savedEntryPrice) * 100;
                             b.lastTradedSymbol = getIndexAndDirection(savedEntrySymbol);
@@ -2135,9 +2139,21 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                             
                             showBrowserNotification("SecureTrade: Early Reversal Exit! 🔄", `Closed ${savedEntrySymbol} @ ₹${exitPremium.toFixed(2)} due to trend shift.`);
                             playVoiceAlert("Trend shifted! Closed position.");
+                          } else {
+                            // Restore state if sell failed so opposite trade cannot open while position is still live
+                            b.hasPosition = true;
+                            b.entrySymbol = savedEntrySymbol;
+                            b.entryPrice = savedEntryPrice;
+                            b.maxLots = savedMaxLots;
+                            b.isShort = savedIsShort;
                           }
                         } catch (err: any) {
                           console.error("Trend reversal early exit failed:", err);
+                          b.hasPosition = true;
+                          b.entrySymbol = savedEntrySymbol;
+                          b.entryPrice = savedEntryPrice;
+                          b.maxLots = savedMaxLots;
+                          b.isShort = savedIsShort;
                         }
                       }
                     }
@@ -2279,10 +2295,9 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 const hasPositionOnThisIndex = (b.hasPosition && b.entrySymbol.startsWith(symToScan)) ||
                                                (b.hasSecondPosition && b.entrySymbol2.startsWith(symToScan));
                 
-                // Get active normal positions count
-                const activeNormalCount = (b.hasPosition ? 1 : 0) + (b.hasSecondPosition ? 1 : 0);
-
-                const isSecondPosAllowed = (activeNormalCount < 1);
+                // Never allow a new normal trade while any position (Normal or Zero-Hero) is still open
+                const hasAnyOpenPosition = b.hasPosition || b.hasSecondPosition || b.hasZeroHeroPosition;
+                const isSecondPosAllowed = !hasAnyOpenPosition;
 
                 if (!isReEntry && balanceRef.current >= minCost && isSecondPosAllowed) {
                   gotNormal = true;
