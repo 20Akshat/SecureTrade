@@ -572,7 +572,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
           if (parsed.date === todayIst) {
             b.dayPeakPnl = Number(parsed.peakPnl || 0);
             b.dayRealizedPnl = Number(parsed.realizedPnl || 0);
-            b.dayProfitLockTriggered = Boolean(parsed.locked);
+            b.dayProfitLockTriggered = false;
           }
         }
       } catch {}
@@ -580,9 +580,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     if (typeof realizedPnl === "number") {
       b.dayRealizedPnl = realizedPnl;
       if (b.dayRealizedPnl > b.dayPeakPnl) b.dayPeakPnl = b.dayRealizedPnl;
-      if (b.dayPeakPnl >= 3000 && b.dayRealizedPnl <= b.dayPeakPnl * 0.65) {
-        b.dayProfitLockTriggered = true;
-      }
+      b.dayProfitLockTriggered = false;
       try {
         localStorage.setItem("st_day_profit_lock", JSON.stringify({
           date: todayIst,
