@@ -3345,6 +3345,8 @@ async function fetchAngelPrices() {
                 } else {
                     marketState['NIFTY50'].realPrice = item.ltp;
                     if (item.close) marketState['NIFTY50'].close = item.close;
+                    if (item.high > 0) marketState['NIFTY50'].dayHigh = item.high;
+                    if (item.low > 0) marketState['NIFTY50'].dayLow = item.low;
                     console.log(`📡 NIFTY50: ₹${item.ltp} (Prev Close: ₹${item.close})`);
                 }
             } else if (item.symbolToken === '26009' && item.ltp) {
@@ -3354,6 +3356,8 @@ async function fetchAngelPrices() {
                 } else {
                     marketState['BANKNIFTY'].realPrice = item.ltp;
                     if (item.close) marketState['BANKNIFTY'].close = item.close;
+                    if (item.high > 0) marketState['BANKNIFTY'].dayHigh = item.high;
+                    if (item.low > 0) marketState['BANKNIFTY'].dayLow = item.low;
                     console.log(`📡 BANKNIFTY: ₹${item.ltp} (Prev Close: ₹${item.close})`);
                 }
             } else if (item.symbolToken === '1' && item.ltp) {
@@ -3363,6 +3367,8 @@ async function fetchAngelPrices() {
                 } else {
                     marketState['SENSEX'].realPrice = item.ltp;
                     if (item.close) marketState['SENSEX'].close = item.close;
+                    if (item.high > 0) marketState['SENSEX'].dayHigh = item.high;
+                    if (item.low > 0) marketState['SENSEX'].dayLow = item.low;
                     console.log(`📡 SENSEX: ₹${item.ltp} (Prev Close: ₹${item.close})`);
                 }
             } else if (item.ltp) {
@@ -4409,6 +4415,8 @@ const globalUpdateInterval = setInterval(async () => {
         updates[symbol] = { 
             price: price.toFixed(2), 
             close: (curState.close || price).toFixed(2), // Send real previous close price!
+            high: curState.dayHigh ? curState.dayHigh.toFixed(2) : undefined,
+            low: curState.dayLow ? curState.dayLow.toFixed(2) : undefined,
             rsi: curState.lastRsi.toFixed(2), 
             signal: curState.lastSignal,
             isMarketOpen: open,
@@ -4483,6 +4491,9 @@ wss.on('connection', (ws) => {
 
         initialUpdates[symbol] = {
             price: curState.currentPrice.toFixed(2),
+            close: (curState.close || curState.currentPrice).toFixed(2),
+            high: curState.dayHigh ? curState.dayHigh.toFixed(2) : undefined,
+            low: curState.dayLow ? curState.dayLow.toFixed(2) : undefined,
             rsi: curState.lastRsi.toFixed(2),
             signal: curState.lastSignal,
             isMarketOpen: open,

@@ -5,6 +5,8 @@ import { useAuth } from "./AuthContext";
 interface MarketData {
   price: number;
   close?: number; // Previous close price of index
+  high?: number;  // Today's high of index from broker
+  low?: number;   // Today's low of index from broker
   rsi: number;
   signal: string;
   ema9?: number;
@@ -1136,6 +1138,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
           formatted[sym] = {
             price: parseFloat(raw[sym].price),
             close: raw[sym].close ? parseFloat(raw[sym].close) : undefined,
+            high: raw[sym].high ? parseFloat(raw[sym].high) : undefined,
+            low: raw[sym].low ? parseFloat(raw[sym].low) : undefined,
             rsi: parseFloat(raw[sym].rsi),
             signal: raw[sym].signal,
             ema9: raw[sym].ema9 ? parseFloat(raw[sym].ema9) : undefined,

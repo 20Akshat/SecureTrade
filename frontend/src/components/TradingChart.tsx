@@ -86,6 +86,20 @@ function getLivePrice(symbol: string, marketData: Record<string, any>): number |
 
 const getLocalToISTShift = (): number => 19800; // Shift by 5.5 hours to align with IST
 
+function getTodayStartISTTimestamp(): number {
+  const istFormatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  });
+  const istParts = istFormatter.formatToParts(new Date());
+  const dStr = istParts.find(p => p.type === "day")?.value || "01";
+  const mStr = istParts.find(p => p.type === "month")?.value || "01";
+  const yStr = istParts.find(p => p.type === "year")?.value || "2026";
+  return Math.floor(Date.UTC(parseInt(yStr), parseInt(mStr) - 1, parseInt(dStr), 3, 45, 0) / 1000) + getLocalToISTShift();
+}
+
 function getSeed(symbol: string, range: string, timeframe: number) {
   // Use daily date string in the seed so the random walk shape is consistent for the current calendar day
   const dateStr = new Date().toISOString().split('T')[0];
@@ -283,6 +297,8 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
   const todayLowLineRef = useRef<any>(null);
   const todayHighValRef = useRef<number>(0);
   const todayLowValRef = useRef<number>(0);
+  const lastAppliedBrokerHighRef = useRef<number | null>(null);
+  const lastAppliedBrokerLowRef = useRef<number | null>(null);
 
   const lastTimeRef = useRef<number>(0);
   const currentCandleRef = useRef<{
@@ -299,6 +315,10 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
   const [realLtp, setRealLtp] = useState<number | null>(null);
   const [brokerHigh, setBrokerHigh] = useState<number | null>(null);
   const [brokerLow, setBrokerLow] = useState<number | null>(null);
+  const brokerIndexHigh = isIndex ? (marketData[activeSymbol]?.high ?? null) : null;
+  const brokerIndexLow = isIndex ? (marketData[activeSymbol]?.low ?? null) : null;
+  const effectiveBrokerHigh = isIndex ? brokerIndexHigh : brokerHigh;
+  const effectiveBrokerLow = isIndex ? brokerIndexLow : brokerLow;
   const [timeframe, setTimeframe] = useState<number>(5);
   const lastTimeframeRef = useRef<number>(5);
   const [range, setRange] = useState<"Y" | "1M" | "1Y">("Y");
@@ -626,18 +646,7 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
 
         // Draw Today Open marker for Range "Y" aligned to the first real candle of today (IST)
         if (chartData.range === "Y") {
-          const istFormatter = new Intl.DateTimeFormat("en-GB", {
-            timeZone: "Asia/Kolkata",
-            year: "numeric",
-            month: "2-digit",
-            day: "2-digit"
-          });
-          const istParts = istFormatter.formatToParts(new Date());
-          const dStr = istParts.find(p => p.type === "day")?.value || "01";
-          const mStr = istParts.find(p => p.type === "month")?.value || "01";
-          const yStr = istParts.find(p => p.type === "year")?.value || "2026";
-          const shift = getLocalToISTShift();
-          const todayStartIST = Math.floor(Date.UTC(parseInt(yStr), parseInt(mStr) - 1, parseInt(dStr), 3, 45, 0) / 1000) + shift;
+          const todayStartIST = getTodayStartISTTimestamp();
           const firstTodayCandle = candleData.find((c: any) => c.time >= todayStartIST);
           if (firstTodayCandle) {
             finalMarkers = [
@@ -738,12 +747,34 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
         markersRef.current.setMarkers(finalMarkers);
       }
 
-      // Calculate Today's High and Low from the visible displayCandleData or broker feed
-      let todayHighVal = (!isIndex && brokerHigh && brokerHigh > 0) ? brokerHigh : maxPrice;
-      let todayLowVal = (!isIndex && brokerLow && brokerLow > 0) ? brokerLow : minPrice;
+      // Calculate Today's High and Low ONLY from today's candles or authoritative broker OHLC feed
+      const todayStartIST = getTodayStartISTTimestamp();
+      const todayCandles = candleData.filter((c: any) => c.time >= todayStartIST);
+      const todayCandleHigh = todayCandles.length > 0
+        ? Math.max(...todayCandles.map((c: any) => c.high))
+        : maxPrice;
+      const todayCandleLow = todayCandles.length > 0
+        ? Math.min(...todayCandles.map((c: any) => c.low))
+        : minPrice;
+
+      let todayHighVal = (effectiveBrokerHigh && effectiveBrokerHigh > 0)
+        ? effectiveBrokerHigh
+        : todayCandleHigh;
+      let todayLowVal = (effectiveBrokerLow && effectiveBrokerLow > 0)
+        ? effectiveBrokerLow
+        : todayCandleLow;
+
+      if (currentPrice > 0 && todayHighVal > 0 && currentPrice > todayHighVal) {
+        todayHighVal = currentPrice;
+      }
+      if (currentPrice > 0 && todayLowVal > 0 && currentPrice < todayLowVal) {
+        todayLowVal = currentPrice;
+      }
 
       todayHighValRef.current = todayHighVal;
       todayLowValRef.current = todayLowVal;
+      lastAppliedBrokerHighRef.current = (effectiveBrokerHigh && effectiveBrokerHigh > 0) ? effectiveBrokerHigh : null;
+      lastAppliedBrokerLowRef.current = (effectiveBrokerLow && effectiveBrokerLow > 0) ? effectiveBrokerLow : null;
 
       if (todayHighLineRef.current) candleSeriesRef.current.removePriceLine(todayHighLineRef.current);
       if (todayLowLineRef.current) candleSeriesRef.current.removePriceLine(todayLowLineRef.current);
@@ -860,36 +891,53 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
         if (ma5SeriesRef.current) ma5SeriesRef.current.update({ time: candle.time as any, value: Math.round(liveEma5 * 100) / 100 });
         if (ma20SeriesRef.current) ma20SeriesRef.current.update({ time: candle.time as any, value: Math.round(liveSma20 * 100) / 100 });
 
-        // Update High/Low Lines dynamically on new highs/lows (preferring broker High/Low for options)
-        const targetHigh = (!isIndex && brokerHigh && brokerHigh > 0) ? Math.max(brokerHigh, currentPrice) : currentPrice;
-        const targetLow = (!isIndex && brokerLow && brokerLow > 0) ? Math.min(brokerLow, currentPrice) : currentPrice;
-        if (targetHigh > todayHighValRef.current) {
-          todayHighValRef.current = targetHigh;
-          if (todayHighLineRef.current) {
-            candleSeriesRef.current.removePriceLine(todayHighLineRef.current);
+        // Update High/Low Lines dynamically on new highs/lows or when authoritative broker OHLC arrives/updates
+        const hasBrokerHigh = Boolean(effectiveBrokerHigh && effectiveBrokerHigh > 0);
+        const brokerHighChanged = hasBrokerHigh && effectiveBrokerHigh !== lastAppliedBrokerHighRef.current;
+        const targetHigh = hasBrokerHigh
+          ? Math.max(effectiveBrokerHigh as number, currentPrice)
+          : currentPrice;
+
+        if (brokerHighChanged || targetHigh > todayHighValRef.current) {
+          if (hasBrokerHigh) lastAppliedBrokerHighRef.current = effectiveBrokerHigh;
+          if (targetHigh !== todayHighValRef.current) {
+            todayHighValRef.current = targetHigh;
+            if (todayHighLineRef.current) {
+              candleSeriesRef.current.removePriceLine(todayHighLineRef.current);
+            }
+            todayHighLineRef.current = candleSeriesRef.current.createPriceLine({
+              price: targetHigh,
+              color: "rgba(22, 163, 74, 0.55)",
+              lineWidth: 1.5,
+              lineStyle: 2,
+              axisLabelVisible: true,
+              title: "📈 TODAY'S HIGH"
+            });
           }
-          todayHighLineRef.current = candleSeriesRef.current.createPriceLine({
-            price: targetHigh,
-            color: "rgba(22, 163, 74, 0.55)",
-            lineWidth: 1.5,
-            lineStyle: 2,
-            axisLabelVisible: true,
-            title: "📈 TODAY'S HIGH"
-          });
         }
-        if (targetLow < todayLowValRef.current && targetLow > 0) {
-          todayLowValRef.current = targetLow;
-          if (todayLowLineRef.current) {
-            candleSeriesRef.current.removePriceLine(todayLowLineRef.current);
+
+        const hasBrokerLow = Boolean(effectiveBrokerLow && effectiveBrokerLow > 0);
+        const brokerLowChanged = hasBrokerLow && effectiveBrokerLow !== lastAppliedBrokerLowRef.current;
+        const targetLow = hasBrokerLow
+          ? Math.min(effectiveBrokerLow as number, currentPrice > 0 ? currentPrice : (effectiveBrokerLow as number))
+          : currentPrice;
+
+        if (targetLow > 0 && (brokerLowChanged || targetLow < todayLowValRef.current)) {
+          if (hasBrokerLow) lastAppliedBrokerLowRef.current = effectiveBrokerLow;
+          if (targetLow !== todayLowValRef.current) {
+            todayLowValRef.current = targetLow;
+            if (todayLowLineRef.current) {
+              candleSeriesRef.current.removePriceLine(todayLowLineRef.current);
+            }
+            todayLowLineRef.current = candleSeriesRef.current.createPriceLine({
+              price: targetLow,
+              color: "rgba(220, 38, 38, 0.55)",
+              lineWidth: 1.5,
+              lineStyle: 2,
+              axisLabelVisible: true,
+              title: "📉 TODAY'S LOW"
+            });
           }
-          todayLowLineRef.current = candleSeriesRef.current.createPriceLine({
-            price: targetLow,
-            color: "rgba(220, 38, 38, 0.55)",
-            lineWidth: 1.5,
-            lineStyle: 2,
-            axisLabelVisible: true,
-            title: "📉 TODAY'S LOW"
-          });
         }
       }
     }
@@ -944,7 +992,7 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
       lastDrawnEntryPriceRef.current = 0;
     }
 
-  }, [chartData, currentPrice, chartType, activeBotTrade, brokerHigh, brokerLow, isMarketOpen]);
+  }, [chartData, currentPrice, chartType, activeBotTrade, brokerHigh, brokerLow, brokerIndexHigh, brokerIndexLow, isMarketOpen]);
 
   return (
     <div className="w-full h-full relative bg-white flex flex-col">
