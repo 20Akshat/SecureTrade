@@ -1330,7 +1330,7 @@ app.post('/api/buy', authMiddleware, async (req, res) => {
         return res.status(403).json({ error: "⚠️ Your account has been permanently blocked due to a payment fraud attempt (Fake UTR Ref). Contact admin for review." });
     }
     if (!checkIsMarketOpen()) {
-        return res.status(400).json({ error: "Market is closed. Trading is only allowed between 9:15 AM and 3:30 PM IST on weekdays." });
+        return res.status(400).json({ error: "Market is closed. Trading is only allowed between 9:15 AM and 3:45 PM IST on weekdays." });
     }
     if (isAutoTrade && localDb.checkUserInvoiceLocked(userId)) {
         return res.status(403).json({ error: "Your bot is locked due to an unpaid commission invoice! Please pay the flat 10% commission on your Admin panel or support chat to unlock." });
@@ -1476,7 +1476,7 @@ app.post('/api/sell', authMiddleware, async (req, res) => {
         return res.status(403).json({ error: "⚠️ Your account has been permanently blocked due to a payment fraud attempt (Fake UTR Ref). Contact admin for review." });
     }
     if (!checkIsMarketOpen()) {
-        return res.status(400).json({ error: "Market is closed. Trading is only allowed between 9:15 AM and 3:30 PM IST on weekdays." });
+        return res.status(400).json({ error: "Market is closed. Trading is only allowed between 9:15 AM and 3:45 PM IST on weekdays." });
     }
     if (isAutoTrade && localDb.checkUserInvoiceLocked(userId)) {
         return res.status(403).json({ error: "Your bot is locked due to an unpaid commission invoice! Please pay the flat 10% commission on your Admin panel or support chat to unlock." });

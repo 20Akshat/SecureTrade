@@ -144,8 +144,8 @@ function generateHistoricalData(symbol: string, currentPrice: number, candleInte
   
   // 9:15 AM IST today in UTC epoch timestamp
   const todayStartTimeRaw = Date.UTC(parseInt(year), parseInt(month) - 1, parseInt(day), 3, 45, 0) / 1000;
-  // 3:30 PM IST today in UTC epoch timestamp
-  const closeTimeSeconds = Date.UTC(parseInt(year), parseInt(month) - 1, parseInt(day), 10, 0, 0) / 1000;
+  // 3:45 PM IST today in UTC epoch timestamp (extended FnO close)
+  const closeTimeSeconds = Date.UTC(parseInt(year), parseInt(month) - 1, parseInt(day), 10, 15, 0) / 1000;
   
   const endGenerationTime = Math.min(now, closeTimeSeconds);
   let todayStartTime = todayStartTimeRaw;
