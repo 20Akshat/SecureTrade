@@ -2043,55 +2043,24 @@ app.get('/api/portfolio', authMiddleware, async (req, res) => {
             // 2. Check if option
             const parsed = parseOptionSymbol(pos.symbol);
             if (parsed) {
-                // If market is closed, calculate premium dynamically using Black-Scholes so it fluctuates in real-time
-                if (!checkIsMarketOpen()) {
-                    const key = `${parsed.scripName}_${parsed.scripExpiry}_${parsed.strike}_${parsed.type}`;
-                    const item = scripMap[key];
-                    const cached = item ? optionQuotesCache[item.token] : null;
-                    
-                    if (cached) {
-                        // Use real cached broker prices when market is closed!
-                        pos.livePrice = cached.price;
-                        pos.high = cached.high || (cached.price * 1.08);
-                        pos.low = cached.low || (cached.price * 0.92);
-                        pos.close = cached.close || (cached.price * 1.01);
-                        return; // Skip batch fetch from broker
-                    }
-                    
-                    const spotSymbol = parsed.scripName === 'NIFTY' ? 'NIFTY50' : parsed.scripName;
-                    const spot = marketState[spotSymbol]?.currentPrice || marketState[spotSymbol]?.realPrice;
-                    if (spot) {
-                        const isCall = parsed.type === "CE";
-                        const strike = parseFloat(parsed.strike);
-                        const dte = parseDteFromSymbol(pos.symbol);
-                        const iv = parsed.scripName === "BANKNIFTY" ? 0.16 : 0.13;
-                        
-                        const calcPrice = runBlackScholes(spot, strike, dte, isCall, iv);
-                        pos.livePrice = calcPrice;
-                        pos.high = calcPrice * 1.08;
-                        pos.low = calcPrice * 0.92;
-                        pos.close = calcPrice * 1.01;
-                        return; // Skip batch fetch from broker
-                    }
-                }
-
                 const key = `${parsed.scripName}_${parsed.scripExpiry}_${parsed.strike}_${parsed.type}`;
                 const item = scripMap[key];
                 if (item) {
                     const cached = optionQuotesCache[item.token];
-                    if (cached) {
+                    const refreshMs = checkIsMarketOpen() ? 300 : 30000;
+                    if (cached && !cached.isMock) {
                         pos.livePrice = cached.price;
                         pos.high = cached.high || 0;
                         pos.low = cached.low || 0;
                         pos.close = cached.close || 0;
                         
-                        // Stale-While-Revalidate: trigger async background fetch if cache is older than 300ms
-                        if (Date.now() - cached.timestamp >= 300) {
+                        // Stale-While-Revalidate: trigger async background fetch if cache is stale
+                        if (Date.now() - cached.timestamp >= refreshMs) {
                             if (item.exch_seg === 'BFO') tokensBFO.push(item.token);
                             else tokensNFO.push(item.token);
                         }
                     } else {
-                        // Use default fallback (pos.averagePrice)
+                        // Missing or mock cache -> fetch real broker quote
                         if (item.exch_seg === 'BFO') tokensBFO.push(item.token);
                         else tokensNFO.push(item.token);
                     }
@@ -2132,50 +2101,6 @@ app.post('/api/options-chain/quotes', async (req, res) => {
         const scripExpiry = `${day}${month}20${year}`;
 
         const quotes = {};
-
-        // If market is closed, calculate premium dynamically using Black-Scholes so it fluctuates in real-time
-        if (!checkIsMarketOpen()) {
-            const spotSymbol = scripName === 'NIFTY' ? 'NIFTY50' : scripName;
-            const spot = marketState[spotSymbol]?.currentPrice || marketState[spotSymbol]?.realPrice;
-            if (spot) {
-                const dte = parseDteFromSymbol(`${underlying} ${expiryLabel} ${strikes[0]} CE`);
-                const iv = scripName === "BANKNIFTY" ? 0.16 : 0.13;
-                
-                strikes.forEach(strike => {
-                    const cePrice = runBlackScholes(spot, strike, dte, true, iv);
-                    const pePrice = runBlackScholes(spot, strike, dte, false, iv);
-                    
-                    quotes[strike] = { CE: cePrice, PE: pePrice };
-                    
-                    // Also populate cache for single LTP queries
-                    const keyCE = `${scripName}_${scripExpiry}_${strike}_CE`;
-                    const keyPE = `${scripName}_${scripExpiry}_${strike}_PE`;
-                    const itemCE = scripMap[keyCE];
-                    const itemPE = scripMap[keyPE];
-                    if (itemCE) {
-                        const existing = optionQuotesCache[itemCE.token];
-                        optionQuotesCache[itemCE.token] = {
-                            price: cePrice,
-                            high: cePrice * 1.08,
-                            low: cePrice * 0.92,
-                            close: existing?.close || (cePrice * 1.01),
-                            timestamp: Date.now()
-                        };
-                    }
-                    if (itemPE) {
-                        const existing = optionQuotesCache[itemPE.token];
-                        optionQuotesCache[itemPE.token] = {
-                            price: pePrice,
-                            high: pePrice * 1.08,
-                            low: pePrice * 0.92,
-                            close: existing?.close || (pePrice * 1.01),
-                            timestamp: Date.now()
-                        };
-                    }
-                });
-                return res.status(200).json({ quotes });
-            }
-        }
 
         const tokensNFO = [];
         const tokensBFO = [];
@@ -2338,7 +2263,8 @@ app.post('/api/option-ltp', async (req, res) => {
 
         // Check cache first
         const cached = optionQuotesCache[item.token];
-        const isStale = cached && checkIsMarketOpen() && (Date.now() - cached.timestamp >= 5000);
+        const maxAgeMs = checkIsMarketOpen() ? 5000 : 30000;
+        const isStale = cached && (cached.isMock || (Date.now() - cached.timestamp >= maxAgeMs));
         
         if (cached && !isStale) {
             return res.json({ 
