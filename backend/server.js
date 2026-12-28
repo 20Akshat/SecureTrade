@@ -2785,7 +2785,7 @@ app.get('/api/historical-candles', async (req, res) => {
                         exchange: indexConfig.exch,
                         symboltoken: indexConfig.token,
                         interval: interval,
-                        fromdate: dateRange.fromStr,
+                        fromdate: seedFromStr,
                         todate: dateRange.toStr
                     },
                     {
@@ -3534,7 +3534,7 @@ function detectSidewaysMarket(prices, candles) {
 }
 
 function generateSignalGainz(rsi, prices, symbol, candles = []) {
-    if (!prices || prices.length < 51) return "WAIT";
+    if (!prices || prices.length < 22) return "WAIT";
 
     const prevPrices = prices.slice(0, prices.length - 1);
     // calculateEMA returns a single numeric value (latest EMA), NOT an array
@@ -3542,7 +3542,8 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
     const prevEma9 = calculateEMA(prevPrices, 9);
     const currentEma20 = calculateEMA(prices, 20); // 20 EMA is our dynamic VWAP proxy
     const currentEma21 = calculateEMA(prices, 21);
-    const currentEma50 = calculateEMA(prices, 50);
+    const hasEma50 = prices.length >= 51;
+    const currentEma50 = hasEma50 ? calculateEMA(prices, 50) : currentEma21;
 
     const currentClose = prices[prices.length - 1];
     const prevClose = prices[prices.length - 2];
@@ -3562,10 +3563,10 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
     if (timeVal < 1000 || timeVal > 1528) return "WAIT";
 
     // ── TRENDING REGIME FILTER (9, 21, 50 EMA alignment, or 9/21 + EMA20 momentum) ──
-    const isBullishTrend = (currentEma9 > currentEma21 && currentEma21 > currentEma50);
-    const isBullishRecovery = (currentEma9 > currentEma21 && currentClose > currentEma20 && rsi > 52 && rsi < 72);
-    const isBearishTrend = (currentEma9 < currentEma21 && currentEma21 < currentEma50);
-    const isBearishRecovery = (currentEma9 < currentEma21 && currentClose < currentEma20 && rsi < 48 && rsi > 28);
+    const isBullishTrend = hasEma50 && (currentEma9 > currentEma21 && currentEma21 > currentEma50);
+    const isBullishRecovery = (currentEma9 > currentEma21 && currentClose > currentEma20 && rsi > 52 && rsi < 78);
+    const isBearishTrend = hasEma50 && (currentEma9 < currentEma21 && currentEma21 < currentEma50);
+    const isBearishRecovery = (currentEma9 < currentEma21 && currentClose < currentEma20 && rsi < 48 && rsi > 22);
 
     if (isBullishTrend || isBullishRecovery) {
         // Support Check: Price pulled back near EMA 20 / EMA 21 / EMA 9 fast momentum zone
@@ -3574,10 +3575,10 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
                               (Math.abs(prevClose - prevEma9) / prevClose < 0.0018) ||
                               (prevLow <= prevEma9) ||
                               (currentLow <= currentEma9);
-        // Trigger: Rebounds/bounces back above EMA 9 (avoid chasing extreme overbought RSI >= 72)
+        // Trigger: Rebounds/bounces back above EMA 9
         const isBounceOrCross = (prevClose <= prevEma9) || (prevLow <= prevEma9) || (currentLow <= currentEma9);
         const isValidRebound = isBounceOrCross && (currentClose > currentEma9);
-        if (isNearSupport && isValidRebound && rsi > 46 && rsi < 72) {
+        if (isNearSupport && isValidRebound && rsi > 46 && rsi < 78) {
             return isBullishTrend ? "BUY (EMA Pullback)" : "BUY (Momentum Pullback)";
         }
     }
@@ -3589,10 +3590,10 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
                                 (Math.abs(prevClose - prevEma9) / prevClose < 0.0018) ||
                                 (prevHigh >= prevEma9) ||
                                 (currentHigh >= currentEma9);
-        // Trigger: Rejects/drops back below EMA 9 (avoid chasing extreme oversold RSI <= 28)
+        // Trigger: Rejects/drops back below EMA 9
         const isRejectionOrCross = (prevClose >= prevEma9) || (prevHigh >= prevEma9) || (currentHigh >= currentEma9);
         const isValidDrop = isRejectionOrCross && (currentClose < currentEma9);
-        if (isNearResistance && isValidDrop && rsi < 54 && rsi > 28) {
+        if (isNearResistance && isValidDrop && rsi < 54 && rsi > 22) {
             return isBearishTrend ? "SELL (EMA Pullback)" : "SELL (Momentum Pullback)";
         }
     }
@@ -3601,29 +3602,30 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
 }
 
 function generateSignal(rsi, prices, symbol) {
-    if (prices.length < 50) return "WAIT";
+    if (prices.length < 22) return "WAIT";
     
     const ema9 = calculateEMA(prices, 9);
     const ema21 = calculateEMA(prices, 21);
-    const ema50 = calculateEMA(prices, 50);
+    const hasEma50 = prices.length >= 50;
+    const ema50 = hasEma50 ? calculateEMA(prices, 50) : ema21;
 
     // Calculate previous state to detect fresh crossovers (state-change events)
     const prevPrices = prices.slice(0, prices.length - 1);
     const prevEma9 = calculateEMA(prevPrices, 9);
     const prevEma21 = calculateEMA(prevPrices, 21);
-    const prevEma50 = calculateEMA(prevPrices, 50);
+    const prevEma50 = hasEma50 ? calculateEMA(prevPrices, 50) : prevEma21;
     
     const currentClose = prices[prices.length - 1];
     const prevClose = prices[prices.length - 2];
 
-    // Enforce 50 EMA trend alignment for normal crossover entries, or price break above/below 50 EMA
-    const isBullishTrend = (ema9 > ema50 && ema21 > ema50) || (currentClose > ema50 && ema9 > ema21);
-    const isBearishTrend = (ema9 < ema50 && ema21 < ema50) || (currentClose < ema50 && ema9 < ema21);
+    // Enforce 50 EMA trend alignment when available, otherwise 9/21 trend alignment
+    const isBullishTrend = hasEma50 ? ((ema9 > ema50 && ema21 > ema50) || (currentClose > ema50 && ema9 > ema21)) : (ema9 > ema21);
+    const isBearishTrend = hasEma50 ? ((ema9 < ema50 && ema21 < ema50) || (currentClose < ema50 && ema9 < ema21)) : (ema9 < ema21);
 
     const isFreshBullishCross = (prevEma9 <= prevEma21) && (ema9 > ema21);
     const isFreshBearishCross = (prevEma9 >= prevEma21) && (ema9 < ema21);
-    const isFreshEma50BreakUp = (prevClose <= prevEma50) && (currentClose > ema50) && (ema9 > ema21);
-    const isFreshEma50BreakDown = (prevClose >= prevEma50) && (currentClose < ema50) && (ema9 < ema21);
+    const isFreshEma50BreakUp = hasEma50 && (prevClose <= prevEma50) && (currentClose > ema50) && (ema9 > ema21);
+    const isFreshEma50BreakDown = hasEma50 && (prevClose >= prevEma50) && (currentClose < ema50) && (ema9 < ema21);
     
     // 1. Extreme Reversals (Requires a fresh crossover in deep oversold/overbought zone)
     if (rsi < 30 && isFreshBullishCross) {
@@ -3654,7 +3656,12 @@ async function seedRealHistory() {
             throw new Error("Angel One session token missing");
         }
 
-        const dateRange = getISTDateTimeStrings('Y'); // Yesterday to Today
+        const dateRange = getISTDateTimeStrings('Y'); // Today's end timestamp
+        // Look back 7 days so Mondays & long holiday weekends (e.g. Christmas) still seed 80 candles
+        const nowIst = new Date(Date.now() + 5.5 * 3600 * 1000);
+        const sevenDaysAgo = new Date(nowIst.getTime() - 7 * 24 * 3600 * 1000);
+        const pad2 = (n) => String(n).padStart(2, '0');
+        const seedFromStr = `${sevenDaysAgo.getUTCFullYear()}-${pad2(sevenDaysAgo.getUTCMonth() + 1)}-${pad2(sevenDaysAgo.getUTCDate())} 09:15`;
 
         for (const symbol in INDEX_TOKENS) {
             if (marketState[symbol].isRealHistorySeeded) {
@@ -3670,7 +3677,7 @@ async function seedRealHistory() {
                         exchange: config.exch,
                         symboltoken: config.token,
                         interval: "FIVE_MINUTE",
-                        fromdate: dateRange.fromStr,
+                        fromdate: seedFromStr,
                         todate: dateRange.toStr
                     },
                     {
