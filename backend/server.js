@@ -3522,7 +3522,7 @@ function detectSidewaysMarket(prices, candles) {
     // - ADX < 23 with low 10-bar efficiency means choppy drift
     // - Tight EMA9/EMA21 spread with low 6-bar efficiency means tangled EMAs
     const weakTrend = adx < 20 || (adx < 23 && er10 < 0.38);
-    const tangledChop = emaSpreadAtr < 0.30 && er6 < 0.45;
+    const tangledChop = adx < 25 && emaSpreadAtr < 0.30 && er6 < 0.45;
 
     if (weakTrend) {
         return { isSideways: true, reason: "Low ADX/ER Chop", adx, er6, er10, emaSpreadAtr };
