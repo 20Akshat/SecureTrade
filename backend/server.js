@@ -2785,7 +2785,7 @@ app.get('/api/historical-candles', async (req, res) => {
                         exchange: indexConfig.exch,
                         symboltoken: indexConfig.token,
                         interval: interval,
-                        fromdate: seedFromStr,
+                        fromdate: dateRange.fromStr,
                         todate: dateRange.toStr
                     },
                     {
