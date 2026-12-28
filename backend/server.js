@@ -3561,11 +3561,13 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
     // We only execute trend pullback after morning rush (10:00 - 15:28)
     if (timeVal < 1000 || timeVal > 1528) return "WAIT";
 
-    // ── TRENDING REGIME FILTER (9, 21, 50 EMA alignment) ──
+    // ── TRENDING REGIME FILTER (9, 21, 50 EMA alignment, or 9/21 + EMA20 momentum) ──
     const isBullishTrend = (currentEma9 > currentEma21 && currentEma21 > currentEma50);
+    const isBullishRecovery = (currentEma9 > currentEma21 && currentClose > currentEma20 && rsi > 52 && rsi < 72);
     const isBearishTrend = (currentEma9 < currentEma21 && currentEma21 < currentEma50);
+    const isBearishRecovery = (currentEma9 < currentEma21 && currentClose < currentEma20 && rsi < 48 && rsi > 28);
 
-    if (isBullishTrend) {
+    if (isBullishTrend || isBullishRecovery) {
         // Support Check: Price pulled back near EMA 20 / EMA 21 / EMA 9 fast momentum zone
         const isNearSupport = (Math.abs(currentClose - currentEma20) / currentClose < 0.0028) ||
                               (Math.abs(currentClose - currentEma21) / currentClose < 0.0022) ||
@@ -3576,11 +3578,11 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
         const isBounceOrCross = (prevClose <= prevEma9) || (prevLow <= prevEma9) || (currentLow <= currentEma9);
         const isValidRebound = isBounceOrCross && (currentClose > currentEma9);
         if (isNearSupport && isValidRebound && rsi > 46 && rsi < 72) {
-            return "BUY (EMA Pullback)";
+            return isBullishTrend ? "BUY (EMA Pullback)" : "BUY (Momentum Pullback)";
         }
     }
 
-    if (isBearishTrend) {
+    if (isBearishTrend || isBearishRecovery) {
         // Resistance Check: Price pulled back near EMA 20 / EMA 21 / EMA 9 fast momentum zone
         const isNearResistance = (Math.abs(currentClose - currentEma20) / currentClose < 0.0028) ||
                                 (Math.abs(currentClose - currentEma21) / currentClose < 0.0022) ||
@@ -3591,7 +3593,7 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
         const isRejectionOrCross = (prevClose >= prevEma9) || (prevHigh >= prevEma9) || (currentHigh >= currentEma9);
         const isValidDrop = isRejectionOrCross && (currentClose < currentEma9);
         if (isNearResistance && isValidDrop && rsi < 54 && rsi > 28) {
-            return "SELL (EMA Pullback)";
+            return isBearishTrend ? "SELL (EMA Pullback)" : "SELL (Momentum Pullback)";
         }
     }
 
@@ -3611,12 +3613,17 @@ function generateSignal(rsi, prices, symbol) {
     const prevEma21 = calculateEMA(prevPrices, 21);
     const prevEma50 = calculateEMA(prevPrices, 50);
     
-    // Enforce 50 EMA trend alignment for normal crossover entries to avoid counter-trend chop
-    const isBullishTrend = ema9 > ema50 && ema21 > ema50;
-    const isBearishTrend = ema9 < ema50 && ema21 < ema50;
+    const currentClose = prices[prices.length - 1];
+    const prevClose = prices[prices.length - 2];
+
+    // Enforce 50 EMA trend alignment for normal crossover entries, or price break above/below 50 EMA
+    const isBullishTrend = (ema9 > ema50 && ema21 > ema50) || (currentClose > ema50 && ema9 > ema21);
+    const isBearishTrend = (ema9 < ema50 && ema21 < ema50) || (currentClose < ema50 && ema9 < ema21);
 
     const isFreshBullishCross = (prevEma9 <= prevEma21) && (ema9 > ema21);
     const isFreshBearishCross = (prevEma9 >= prevEma21) && (ema9 < ema21);
+    const isFreshEma50BreakUp = (prevClose <= prevEma50) && (currentClose > ema50) && (ema9 > ema21);
+    const isFreshEma50BreakDown = (prevClose >= prevEma50) && (currentClose < ema50) && (ema9 < ema21);
     
     // 1. Extreme Reversals (Requires a fresh crossover in deep oversold/overbought zone)
     if (rsi < 30 && isFreshBullishCross) {
@@ -3626,12 +3633,12 @@ function generateSignal(rsi, prices, symbol) {
         return "STRONG SELL (Overbought Reversal)";
     }
     
-    // 2. Trend-Following Crosses (Must align with 50 EMA major trend)
-    if (isBullishTrend && rsi >= 48 && rsi <= 72 && isFreshBullishCross) {
-        return "BUY (Bullish Trend Cross)";
+    // 2. Trend-Following Crosses & 50 EMA Breakouts
+    if (isBullishTrend && rsi >= 48 && rsi <= 72 && (isFreshBullishCross || isFreshEma50BreakUp)) {
+        return isFreshEma50BreakUp ? "BUY (50 EMA Breakout)" : "BUY (Bullish Trend Cross)";
     }
-    if (isBearishTrend && rsi <= 52 && rsi >= 28 && isFreshBearishCross) {
-        return "SELL (Bearish Trend Cross)";
+    if (isBearishTrend && rsi <= 52 && rsi >= 28 && (isFreshBearishCross || isFreshEma50BreakDown)) {
+        return isFreshEma50BreakDown ? "SELL (50 EMA Breakdown)" : "SELL (Bearish Trend Cross)";
     }
     
     return "WAIT";
