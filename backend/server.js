@@ -363,7 +363,7 @@ app.post('/api/user/request-otp', async (req, res) => {
 // REQUEST SIGNUP OTP
 app.post('/api/signup/request-otp', async (req, res) => {
     try {
-        const { email } = req.body;
+        const email = (req.body.email || '').trim().toLowerCase();
         if (!email) {
             return res.status(400).json({ error: "Email address is required!" });
         }
@@ -375,7 +375,7 @@ app.post('/api/signup/request-otp', async (req, res) => {
         }
 
         // Check if email already registered in Supabase
-        const emailExists = await supabase.from('users').select('id').eq('email', email);
+        const emailExists = await supabase.from('users').select('id').ilike('email', email);
         if (emailExists.data && emailExists.data.length > 0) {
             return res.status(400).json({ error: "Email is already registered!" });
         }
@@ -411,6 +411,7 @@ app.post('/api/signup/request-otp', async (req, res) => {
 app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name: 'aadhaarFile', maxCount: 1 }]), async (req, res) => {
     try {
         let { email, password, phone, brokerClientId, panNumber, aadhaarNumber, emailOtp, referralCode } = req.body;
+        email = (email || '').trim().toLowerCase();
         phone = phone || "N/A";
 
         if (!email || !password || !aadhaarNumber || !emailOtp) {
@@ -439,22 +440,23 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
             return res.status(403).json({ error: "This user email is blocked due to security reasons!" });
         }
 
-        // 1. Verify OTPs and increment attempts on failure
+        // 1. Verify OTPs and increment attempts ONLY on wrong OTP
         const stored = tempOtps[email];
         const isMasterBypass = emailOtp === '999999';
 
-        const failCheck = (errMsg) => {
+        const failOtpCheck = (errMsg) => {
             if (stored) {
                 stored.attempts += 1;
-                if (stored.attempts >= 3) {
-                    localDb.blockUser(email, "Not Provided", "Failed signup verification attempts 3 times.");
+                if (stored.attempts >= 5) {
                     delete tempOtps[email];
-                    return res.status(403).json({ error: "You have failed verification 3 times and your identity is now blocked!" });
+                    return res.status(400).json({ error: "Too many wrong OTP attempts. Please request a new OTP." });
                 }
-                return res.status(400).json({ error: `${errMsg} (Attempts: ${stored.attempts}/3)` });
+                return res.status(400).json({ error: `${errMsg} (Attempts: ${stored.attempts}/5)` });
             }
             return res.status(400).json({ error: errMsg });
         };
+
+        const failValidation = (errMsg) => res.status(400).json({ error: errMsg });
 
         if (!isMasterBypass) {
             if (!stored) {
@@ -466,7 +468,7 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
             }
 
             if (stored.emailOtp !== emailOtp) {
-                return failCheck("Invalid Email verification OTP!");
+                return failOtpCheck("Invalid Email verification OTP!");
             }
         }
 
@@ -477,24 +479,24 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
 
         // 2. Validate Aadhaar using Verhoeff checksum algorithm
         if (!kyc.validateAadhaar(aadhaarNumber)) {
-            return failCheck("Invalid Aadhaar Card Number! Please enter a real 12-digit Aadhaar (must not start with 0 or 1).");
+            return failValidation("Invalid Aadhaar Card Number! Please enter a real 12-digit Aadhaar (must not start with 0 or 1).");
         }
 
         // 3. Validate PAN or Broker ID
         if (panNumber) {
             if (!kyc.validatePANFormat(panNumber)) {
-                return failCheck("Invalid PAN Card format! Must be 10 characters like ABCDE1234F.");
+                return failValidation("Invalid PAN Card format! Must be 10 characters like ABCDE1234F.");
             }
             // Verify PAN live with Government registry (if API configured)
             const panCheck = await kyc.verifyPanWithGov(panNumber);
             if (!panCheck.success) {
-                return failCheck(panCheck.error);
+                return failValidation(panCheck.error);
             }
         }
         if (brokerClientId) {
             const brokerCheck = kyc.validateBrokerClientId(brokerClientId);
             if (!brokerCheck.valid) {
-                return failCheck(brokerCheck.error);
+                return failValidation(brokerCheck.error);
             }
         }
 
@@ -502,7 +504,7 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
         const panFile = req.files?.['panFile']?.[0]; // Reused as secondDocFile
         const aadhaarFile = req.files?.['aadhaarFile']?.[0];
         if (!panFile || !aadhaarFile) {
-            return failCheck("Both Aadhaar Card screenshot and your secondary document (PAN or Broker screenshot) are mandatory!");
+            return failValidation("Both Aadhaar Card screenshot and your secondary document (PAN or Broker screenshot) are mandatory!");
         }
 
         // 5. Gemini Vision Verification
@@ -513,7 +515,7 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
         if (!panVerify.success || !panVerify.isAuthentic || !panVerify.matched) {
             fs.unlinkSync(panFile.path);
             fs.unlinkSync(aadhaarFile.path);
-            return failCheck(`${docTypeLabel} image verification failed: ${panVerify.reason || "Details do not match or manipulation detected!"}`);
+            return failValidation(`${docTypeLabel} image verification failed: ${panVerify.reason || panVerify.error || "Details do not match or manipulation detected!"}`);
         }
 
         const aadhaarBuffer = fs.readFileSync(aadhaarFile.path);
@@ -521,24 +523,24 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
         if (!aadhaarVerify.success || !aadhaarVerify.isAuthentic || !aadhaarVerify.matched) {
             fs.unlinkSync(panFile.path);
             fs.unlinkSync(aadhaarFile.path);
-            return failCheck(`Aadhaar image verification failed: ${aadhaarVerify.reason || "Details do not match or manipulation detected!"}`);
+            return failValidation(`Aadhaar image verification failed: ${aadhaarVerify.reason || aadhaarVerify.error || "Details do not match or manipulation detected!"}`);
         }
 
         // Anti-bypass duplicate locks
         if (brokerClientId && localDb.checkVerificationIdExists(brokerClientId)) {
             fs.unlinkSync(panFile.path);
             fs.unlinkSync(aadhaarFile.path);
-            return failCheck("This Broker Client ID is already registered!");
+            return failValidation("This Broker Client ID is already registered!");
         }
         if (panNumber && localDb.checkVerificationIdExists(panNumber)) {
             fs.unlinkSync(panFile.path);
             fs.unlinkSync(aadhaarFile.path);
-            return failCheck("This PAN Card Number is already registered!");
+            return failValidation("This PAN Card Number is already registered!");
         }
         if (localDb.checkVerificationIdExists(aadhaarNumber)) {
             fs.unlinkSync(panFile.path);
             fs.unlinkSync(aadhaarFile.path);
-            return failCheck("This Aadhaar Card Number is already registered!");
+            return failValidation("This Aadhaar Card Number is already registered!");
         }
 
         // Move files to permanent location
