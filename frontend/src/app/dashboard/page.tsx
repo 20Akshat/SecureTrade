@@ -1057,7 +1057,7 @@ export default function DashboardPage() {
             <div className="flex-1 mt-4 flex flex-col lg:flex-row gap-5 min-h-0 overflow-hidden">
               
               {/* Left Column: Live Chart */}
-              <div className="flex-1 border border-slate-200 rounded-2xl overflow-hidden p-2 bg-white relative min-h-[300px]">
+              <div className="flex-1 min-w-0 min-h-0 border border-slate-200 rounded-2xl overflow-hidden p-2 bg-white relative flex flex-col">
                 <TradingChart customSymbol={chartSymbol} />
               </div>
               

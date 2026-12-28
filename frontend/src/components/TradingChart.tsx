@@ -587,8 +587,10 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
     const resizeObserver = new ResizeObserver((entries) => {
       if (entries.length === 0 || !entries[0].contentRect) return;
       const { width, height } = entries[0].contentRect;
-      if (chartRef.current) {
-        chart.resize(width, height || initialHeight);
+      const w = Math.floor(width);
+      const h = Math.floor(height || initialHeight);
+      if (chartRef.current && w > 0 && h > 0) {
+        chart.resize(w, h);
       }
     });
     resizeObserver.observe(container);
@@ -995,7 +997,7 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
   }, [chartData, currentPrice, chartType, activeBotTrade, brokerHigh, brokerLow, brokerIndexHigh, brokerIndexLow, isMarketOpen]);
 
   return (
-    <div className="w-full h-full relative bg-white flex flex-col">
+    <div className="w-full h-full min-h-0 relative bg-white flex flex-col">
       {/* Top Controls Bar */}
       <div className="flex items-center justify-between px-4 py-2 border-b border-slate-100 bg-slate-50/20 flex-wrap gap-2">
         <div className="flex items-center space-x-2">
@@ -1073,7 +1075,7 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
       </div>
       
       {/* Chart Container */}
-      <div className="relative flex-1 w-full h-full min-h-[350px]">
+      <div className="relative flex-1 w-full min-h-0">
         <div ref={chartContainerRef} className="absolute inset-0 w-full h-full" />
       </div>
     </div>
