@@ -3563,8 +3563,8 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
     const ist = new Date(utc + (3600000 * 5.5));
     const timeVal = ist.getHours() * 100 + ist.getMinutes();
 
-    // We only execute trend pullback after morning rush (10:00 - 15:28)
-    if (timeVal < 1000 || timeVal > 1528) return "WAIT";
+    // We only execute trend pullback after morning rush (10:00 - 15:43 IST; FnO closes 15:45)
+    if (timeVal < 1000 || timeVal > 1543) return "WAIT";
 
     // ── TRENDING REGIME FILTER (9, 21, 50 EMA alignment, or 9/21 + EMA20 momentum) ──
     const isBullishTrend = hasEma50 && (currentEma9 > currentEma21 && currentEma21 > currentEma50);
@@ -3962,9 +3962,9 @@ function checkIsMarketOpen() {
     
     const hours = ist.getHours();
     const minutes = ist.getMinutes();
-    const timeVal = hours * 100 + minutes; // e.g. 9:15 -> 915, 15:30 -> 1530
+    const timeVal = hours * 100 + minutes; // e.g. 9:15 -> 915, 15:45 -> 1545 (FnO extended close)
     
-    return timeVal >= 915 && timeVal <= 1530;
+    return timeVal >= 915 && timeVal <= 1545;
 }
 
 const SIMULATE_CLOSED_MARKET = process.env.SIMULATE_CLOSED_MARKET === "true";
