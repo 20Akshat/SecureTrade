@@ -589,12 +589,12 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
 // EXISTING USER REQUEST OTP
 app.post('/api/user/request-otp', authMiddleware, async (req, res) => {
     try {
-        const email = req.user.email;
+        const email = (req.user.email || '').trim().toLowerCase();
 
         // Generate 6-digit verification code
         const emailOtp = Math.floor(100000 + Math.random() * 900000).toString();
 
-        // Store OTP in tempOtps using email
+        // Store OTP in tempOtps using normalized email
         tempOtps[email] = {
             emailOtp,
             attempts: 0,
@@ -602,14 +602,15 @@ app.post('/api/user/request-otp', authMiddleware, async (req, res) => {
         };
 
         // Send Email OTP
-        await require('./utils/email').sendEmailOtp(email, emailOtp);
-
-        const emailConfigured = !!process.env.EMAIL_USER;
+        const emailResult = await require('./utils/email').sendEmailOtp(email, emailOtp);
+        const isSim = !emailResult.success || emailResult.simulated;
 
         res.status(200).json({ 
-            message: "Verification OTP triggered successfully! Please check your Email.",
-            simulated: !emailConfigured,
-            emailOtp: emailConfigured ? undefined : emailOtp
+            message: isSim
+                ? "[Sandbox Mode] SMTP delivery failed. OTP is displayed for testing."
+                : "Verification OTP triggered successfully! Please check your Email.",
+            simulated: isSim,
+            emailOtp: isSim ? emailOtp : undefined
         });
     } catch (err) {
         console.error("User OTP request error:", err.message);
@@ -623,7 +624,7 @@ app.post('/api/user/verify-documents', authMiddleware, upload.fields([{ name: 'p
         await syncAllKycConfigs();
         const { panNumber, aadhaarNumber, brokerClientId, emailOtp } = req.body;
         const userId = req.user.userId;
-        const email = req.user.email;
+        const email = (req.user.email || '').trim().toLowerCase();
 
         if (!aadhaarNumber || !emailOtp) {
             return res.status(400).json({ error: "Aadhaar number and Email verification OTP are required!" });
@@ -637,9 +638,23 @@ app.post('/api/user/verify-documents', authMiddleware, upload.fields([{ name: 'p
             return res.status(403).json({ error: "This user email is blocked due to security reasons!" });
         }
 
-        // 1. Verify OTPs
+        // 1. Verify OTPs (only increment attempts on wrong OTP, never permanently block on KYC errors)
         const stored = tempOtps[email];
         const isMasterBypass = emailOtp === '999999';
+
+        const failOtpCheck = (errMsg) => {
+            if (stored) {
+                stored.attempts += 1;
+                if (stored.attempts >= 5) {
+                    delete tempOtps[email];
+                    return res.status(400).json({ error: "Too many wrong OTP attempts. Please request a new OTP." });
+                }
+                return res.status(400).json({ error: `${errMsg} (Attempts: ${stored.attempts}/5)` });
+            }
+            return res.status(400).json({ error: errMsg });
+        };
+
+        const failCheck = (errMsg) => res.status(400).json({ error: errMsg });
 
         if (!isMasterBypass) {
             if (!stored) {
@@ -650,18 +665,8 @@ app.post('/api/user/verify-documents', authMiddleware, upload.fields([{ name: 'p
                 return res.status(400).json({ error: "OTP expired. Please login again to get new OTPs." });
             }
 
-            const failCheck = (errMsg) => {
-                stored.attempts += 1;
-                if (stored.attempts >= 3) {
-                    localDb.blockUser(email, "Not Provided", "Failed verification attempts 3 times.");
-                    delete tempOtps[email];
-                    return res.status(403).json({ error: "You have failed verification 3 times and your identity is now blocked!" });
-                }
-                return res.status(400).json({ error: `${errMsg} (Attempts: ${stored.attempts}/3)` });
-            };
-
             if (stored.emailOtp !== emailOtp) {
-                return failCheck("Invalid Email verification OTP!");
+                return failOtpCheck("Invalid Email verification OTP!");
             }
         }
 
@@ -712,7 +717,7 @@ app.post('/api/user/verify-documents', authMiddleware, upload.fields([{ name: 'p
         if (!panVerify.success || !panVerify.isAuthentic || !panVerify.matched) {
             fs.unlinkSync(panFile.path);
             fs.unlinkSync(aadhaarFile.path);
-            return failCheck(`${docTypeLabel} verification failed: ${panVerify.reason || "Details do not match!"}`);
+            return failCheck(`${docTypeLabel} verification failed: ${panVerify.reason || panVerify.error || "Details do not match!"}`);
         }
 
         const aadhaarBuffer = fs.readFileSync(aadhaarFile.path);
@@ -720,7 +725,7 @@ app.post('/api/user/verify-documents', authMiddleware, upload.fields([{ name: 'p
         if (!aadhaarVerify.success || !aadhaarVerify.isAuthentic || !aadhaarVerify.matched) {
             fs.unlinkSync(panFile.path);
             fs.unlinkSync(aadhaarFile.path);
-            return failCheck(`Aadhaar verification failed: ${aadhaarVerify.reason || "Details do not match!"}`);
+            return failCheck(`Aadhaar verification failed: ${aadhaarVerify.reason || aadhaarVerify.error || "Details do not match!"}`);
         }
 
         // 5. Cross-document Name Verification to prevent mixed identity fraud
