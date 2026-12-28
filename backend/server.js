@@ -467,14 +467,10 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
                 return res.status(400).json({ error: "OTP expired. Please request a new OTP." });
             }
 
-            if (stored.emailOtp !== emailOtp) {
+            if (!stored.verified && stored.emailOtp !== emailOtp) {
                 return failOtpCheck("Invalid Email verification OTP!");
             }
-        }
-
-        // Clear verified OTP
-        if (stored) {
-            delete tempOtps[email];
+            stored.verified = true;
         }
 
         // 2. Validate Aadhaar using Verhoeff checksum algorithm
@@ -556,6 +552,11 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
             fs.unlinkSync(panDest);
             fs.unlinkSync(aadhaarDest);
             return res.status(400).json({ error: "Email already registered!" });
+        }
+
+        // Clear verified OTP only after account creation succeeds
+        if (stored) {
+            delete tempOtps[email];
         }
 
         // Save local configs (verified status true)

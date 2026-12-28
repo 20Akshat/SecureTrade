@@ -29,51 +29,67 @@ Respond in strict JSON format:
   "reason": "Brief reason explaining the match, extracted name and authenticity result"
 }`;
 
-    try {
-        const response = await axios.post(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-            {
-                contents: [
+    const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+    let lastError = 'Unknown Vision API error';
+
+    for (const model of models) {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+                const response = await axios.post(
+                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
                     {
-                        parts: [
-                            { text: prompt },
+                        contents: [
                             {
-                                inlineData: {
-                                    mimeType: mimeType || "image/jpeg",
-                                    data: base64Image
-                                }
+                                parts: [
+                                    { text: prompt },
+                                    {
+                                        inlineData: {
+                                            mimeType: mimeType || "image/jpeg",
+                                            data: base64Image
+                                        }
+                                    }
+                                ]
                             }
-                        ]
+                        ],
+                        generationConfig: {
+                            responseMimeType: "application/json"
+                        }
+                    },
+                    {
+                        headers: { "Content-Type": "application/json" },
+                        timeout: 25000
                     }
-                ],
-                generationConfig: {
-                    responseMimeType: "application/json"
+                );
+
+                const candidate = response.data?.candidates?.[0];
+                const textResponse = candidate?.content?.parts?.[0]?.text;
+                if (!textResponse) {
+                    lastError = "Empty response from Vision AI.";
+                    continue;
                 }
-            },
-            {
-                headers: { "Content-Type": "application/json" },
-                timeout: 25000
+
+                const parsed = JSON.parse(textResponse.trim());
+                return {
+                    success: true,
+                    isAuthentic: parsed.isAuthentic,
+                    matched: parsed.matched,
+                    extractedName: parsed.extractedName || "",
+                    reason: parsed.reason
+                };
+            } catch (err) {
+                const status = err.response?.status;
+                lastError = err.message;
+                console.error(`Gemini Vision API Error (${model}, attempt ${attempt}, status ${status || 'N/A'}):`, err.message);
+                if (status === 503 || status === 429 || (status >= 500 && status < 600) || !status) {
+                    await new Promise(r => setTimeout(r, 800 * attempt));
+                    continue;
+                }
+                break; // Non-retryable error (e.g. 400/404), try next model
             }
-        );
-
-        const candidate = response.data?.candidates?.[0];
-        const textResponse = candidate?.content?.parts?.[0]?.text;
-        if (!textResponse) {
-            return { success: false, error: "Empty response from Vision AI." };
         }
-
-        const parsed = JSON.parse(textResponse.trim());
-        return {
-            success: true,
-            isAuthentic: parsed.isAuthentic,
-            matched: parsed.matched,
-            extractedName: parsed.extractedName || "",
-            reason: parsed.reason
-        };
-    } catch (err) {
-        console.error("Gemini Vision API Error:", err.message);
-        return { success: false, error: err.message };
     }
+
+    return { success: false, error: `Vision verification temporarily busy (${lastError}). Please try again in a moment.` };
 }
 
 module.exports = { verifyDocumentImage };
