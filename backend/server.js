@@ -539,18 +539,15 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
             return failValidation("This Aadhaar Card Number is already registered!");
         }
 
-        // Move files to permanent location
-        const panDest = path.join(__dirname, 'uploads/verified', `${email.replace(/[^a-zA-Z0-9]/g, '')}_pan.png`);
-        const aadhaarDest = path.join(__dirname, 'uploads/verified', `${email.replace(/[^a-zA-Z0-9]/g, '')}_aadhaar.png`);
-        fs.mkdirSync(path.dirname(panDest), { recursive: true });
-        fs.renameSync(panFile.path, panDest);
-        fs.renameSync(aadhaarFile.path, aadhaarDest);
+        // Delete raw uploaded images immediately after Vision verification; store only cryptographic hashes
+        const panImageHash = localDb.hashBuffer(panBuffer);
+        const aadhaarImageHash = localDb.hashBuffer(aadhaarBuffer);
+        try { fs.unlinkSync(panFile.path); } catch {}
+        try { fs.unlinkSync(aadhaarFile.path); } catch {}
 
         const hashedPassword = await bcrypt.hash(password, 10);
         const { data, error } = await supabase.from('users').insert([{ email, password: hashedPassword }]).select();
         if (error) {
-            fs.unlinkSync(panDest);
-            fs.unlinkSync(aadhaarDest);
             return res.status(400).json({ error: "Email already registered!" });
         }
 
@@ -559,14 +556,20 @@ app.post('/api/signup', upload.fields([{ name: 'panFile', maxCount: 1 }, { name:
             delete tempOtps[email];
         }
 
-        // Save local configs (verified status true)
-        localDb.registerUserConfig(data[0].id, data[0].email, data[0].balance, brokerClientId || "N/A", panNumber || "N/A", aadhaarNumber, "N/A", true, panDest, aadhaarDest);
+        const hashedAadhaar = localDb.hashKycValue(aadhaarNumber);
+        const hashedPan = localDb.hashKycValue(panNumber);
+        const hashedBroker = localDb.hashKycValue(brokerClientId);
 
-        // Persistent sync to Supabase for cloud backup
+        // Save local configs with hashed IDs & image hashes (no raw PII stored)
+        localDb.registerUserConfig(data[0].id, data[0].email, data[0].balance, hashedBroker, hashedPan, hashedAadhaar, "N/A", true, panImageHash, aadhaarImageHash);
+
+        // Persistent sync to Supabase for cloud backup (hashed only)
         const configObj = {
-            aadhaar: aadhaarNumber,
-            pan: panNumber || "N/A",
-            broker: brokerClientId || "N/A",
+            aadhaar: hashedAadhaar,
+            pan: hashedPan,
+            broker: hashedBroker,
+            panImageHash,
+            aadhaarImageHash,
             phone: "N/A"
         };
         const configSymbol = `KYC_CFG:${JSON.stringify(configObj)}`;
@@ -759,33 +762,26 @@ app.post('/api/user/verify-documents', authMiddleware, upload.fields([{ name: 'p
             return failCheck(`Identity Mismatch! The name on Aadhaar Card ("${aadhaarVerify.extractedName || "Unknown"}") does not match the owner name on ${docTypeLabel} ("${panVerify.extractedName || "Unknown"}").`);
         }
 
-        // Move to verified uploads folder safely using copy + unlink fallback
-        const panDest = path.join(__dirname, 'uploads/verified', `${userId}_pan.png`);
-        const aadhaarDest = path.join(__dirname, 'uploads/verified', `${userId}_aadhaar.png`);
-        fs.mkdirSync(path.dirname(panDest), { recursive: true });
-        
-        try {
-            fs.renameSync(panFile.path, panDest);
-        } catch (renameErr) {
-            fs.copyFileSync(panFile.path, panDest);
-            fs.unlinkSync(panFile.path);
-        }
-        
-        try {
-            fs.renameSync(aadhaarFile.path, aadhaarDest);
-        } catch (renameErr) {
-            fs.copyFileSync(aadhaarFile.path, aadhaarDest);
-            fs.unlinkSync(aadhaarFile.path);
-        }
+        // Delete raw uploaded images immediately after Vision verification; store only cryptographic hashes
+        const panImageHash = localDb.hashBuffer(panBuffer);
+        const aadhaarImageHash = localDb.hashBuffer(aadhaarBuffer);
+        try { fs.unlinkSync(panFile.path); } catch {}
+        try { fs.unlinkSync(aadhaarFile.path); } catch {}
 
-        // Update in localDb
-        localDb.updateUserDocuments(userId, email, "N/A", brokerClientId || "N/A", panNumber || "N/A", aadhaarNumber, panDest, aadhaarDest, true);
+        const hashedAadhaar = localDb.hashKycValue(aadhaarNumber);
+        const hashedPan = localDb.hashKycValue(panNumber);
+        const hashedBroker = localDb.hashKycValue(brokerClientId);
 
-        // Persistent sync to Supabase for cloud backup
+        // Update in localDb with hashed IDs & image hashes
+        localDb.updateUserDocuments(userId, email, "N/A", hashedBroker, hashedPan, hashedAadhaar, panImageHash, aadhaarImageHash, true);
+
+        // Persistent sync to Supabase for cloud backup (hashed only)
         const configObj = {
-            aadhaar: aadhaarNumber,
-            pan: panNumber || "N/A",
-            broker: brokerClientId || "N/A",
+            aadhaar: hashedAadhaar,
+            pan: hashedPan,
+            broker: hashedBroker,
+            panImageHash,
+            aadhaarImageHash,
             phone: "N/A"
         };
         const configSymbol = `KYC_CFG:${JSON.stringify(configObj)}`;

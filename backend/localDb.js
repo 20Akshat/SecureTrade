@@ -1,5 +1,20 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+
+const KYC_HASH_SALT = process.env.JWT_SECRET || 'securetrade_kyc_salt';
+
+function hashKycValue(val) {
+    if (!val || typeof val !== 'string') return 'N/A';
+    const cleaned = val.trim().toUpperCase().replace(/\s+/g, '');
+    if (!cleaned || cleaned === 'N/A') return 'N/A';
+    return 'sha256:' + crypto.createHmac('sha256', KYC_HASH_SALT).update(cleaned).digest('hex');
+}
+
+function hashBuffer(buf) {
+    if (!buf) return 'N/A';
+    return 'sha256:' + crypto.createHash('sha256').update(buf).digest('hex');
+}
 
 const DB_FILE = path.join(__dirname, 'local_db.json');
 
@@ -108,26 +123,25 @@ module.exports = {
     },
     checkVerificationIdExists: (id) => {
         const db = readDb();
-        return Object.values(db.users).some(u => 
-            (u.verification_id && u.verification_id.toUpperCase() === id.toUpperCase()) ||
-            (u.broker_client_id && u.broker_client_id.toUpperCase() === id.toUpperCase()) ||
-            (u.government_id && u.government_id.toUpperCase() === id.toUpperCase()) ||
-            (u.pan_number && u.pan_number.toUpperCase() === id.toUpperCase()) ||
-            (u.aadhaar_number && u.aadhaar_number.toUpperCase() === id.toUpperCase())
-        );
+        const hashed = hashKycValue(id);
+        const upper = String(id).trim().toUpperCase();
+        return Object.values(db.users).some(u => {
+            const fields = [u.verification_id, u.broker_client_id, u.government_id, u.pan_number, u.aadhaar_number];
+            return fields.some(f => f && (f === hashed || f.toUpperCase() === upper));
+        });
     },
     isDocumentUsedByOtherUser: (userId, id) => {
         const db = readDb();
-        return Object.values(db.users).some(u => 
-            u.id !== userId && (
-                (u.verification_id && u.verification_id.toUpperCase() === id.toUpperCase()) ||
-                (u.broker_client_id && u.broker_client_id.toUpperCase() === id.toUpperCase()) ||
-                (u.government_id && u.government_id.toUpperCase() === id.toUpperCase()) ||
-                (u.pan_number && u.pan_number.toUpperCase() === id.toUpperCase()) ||
-                (u.aadhaar_number && u.aadhaar_number.toUpperCase() === id.toUpperCase())
-            )
-        );
+        const hashed = hashKycValue(id);
+        const upper = String(id).trim().toUpperCase();
+        return Object.values(db.users).some(u => {
+            if (u.id === userId) return false;
+            const fields = [u.verification_id, u.broker_client_id, u.government_id, u.pan_number, u.aadhaar_number];
+            return fields.some(f => f && (f === hashed || f.toUpperCase() === upper));
+        });
     },
+    hashKycValue,
+    hashBuffer,
     checkPhoneExists: (phone) => {
         const db = readDb();
         return Object.values(db.users).some(u => u.phone === phone);
