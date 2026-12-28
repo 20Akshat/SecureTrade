@@ -1796,7 +1796,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   }
 
                   if (foundSym) {
-                    const isReEntry = b.lastTradedSymbol === getIndexAndDirection(foundSym) && (Date.now() - b.lastExitTime) < 180000;
+                    const reEntryCooldownMs = b.lastTradeWasLoss ? 900000 : 180000;
+                    const isReEntry = b.lastTradedSymbol === getIndexAndDirection(foundSym) && (Date.now() - b.lastExitTime) < reEntryCooldownMs;
                     const minCost = foundPremium * config.lotSize;
 
                     if (!isReEntry && balanceRef.current >= minCost) {
@@ -2286,7 +2287,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                      ? serverSlPct
                      : (b.targetMode === "probability" ? atrSlOptionPct : (symToScan === "BANKNIFTY" ? 30 : 25)));
 
-                const isReEntry = b.lastTradedSymbol === getIndexAndDirection(sym) && (Date.now() - b.lastExitTime) < 180000;
+                const reEntryCooldownMs = b.lastTradeWasLoss ? 900000 : 180000;
+                const isReEntry = b.lastTradedSymbol === getIndexAndDirection(sym) && (Date.now() - b.lastExitTime) < reEntryCooldownMs;
                 const minCost = premium * config.lotSize;
 
                 // Check if there is already an active position for this index

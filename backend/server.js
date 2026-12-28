@@ -3564,9 +3564,9 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
 
     // ── TRENDING REGIME FILTER (9, 21, 50 EMA alignment, or 9/21 + EMA20 momentum) ──
     const isBullishTrend = hasEma50 && (currentEma9 > currentEma21 && currentEma21 > currentEma50);
-    const isBullishRecovery = (currentEma9 > currentEma21 && currentClose > currentEma20 && rsi > 52 && rsi < 78);
+    const isBullishRecovery = (currentEma9 > currentEma21 && currentClose > currentEma20 && rsi > 52 && rsi < 68);
     const isBearishTrend = hasEma50 && (currentEma9 < currentEma21 && currentEma21 < currentEma50);
-    const isBearishRecovery = (currentEma9 < currentEma21 && currentClose < currentEma20 && rsi < 48 && rsi > 22);
+    const isBearishRecovery = (currentEma9 < currentEma21 && currentClose < currentEma20 && rsi < 48 && rsi > 32);
 
     if (isBullishTrend || isBullishRecovery) {
         // Support Check: Price pulled back near EMA 20 / EMA 21 / EMA 9 fast momentum zone
@@ -3575,10 +3575,10 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
                               (Math.abs(prevClose - prevEma9) / prevClose < 0.0018) ||
                               (prevLow <= prevEma9) ||
                               (currentLow <= currentEma9);
-        // Trigger: Rebounds/bounces back above EMA 9
+        // Trigger: Rebounds/bounces back above rising EMA 9 with green candle confirmation (avoid overbought RSI >= 68)
         const isBounceOrCross = (prevClose <= prevEma9) || (prevLow <= prevEma9) || (currentLow <= currentEma9);
-        const isValidRebound = isBounceOrCross && (currentClose > currentEma9);
-        if (isNearSupport && isValidRebound && rsi > 46 && rsi < 78) {
+        const isValidRebound = isBounceOrCross && (currentClose > currentEma9) && (currentClose > prevClose) && (currentEma9 > prevEma9);
+        if (isNearSupport && isValidRebound && rsi > 46 && rsi < 68) {
             return isBullishTrend ? "BUY (EMA Pullback)" : "BUY (Momentum Pullback)";
         }
     }
@@ -3590,10 +3590,10 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
                                 (Math.abs(prevClose - prevEma9) / prevClose < 0.0018) ||
                                 (prevHigh >= prevEma9) ||
                                 (currentHigh >= currentEma9);
-        // Trigger: Rejects/drops back below EMA 9
+        // Trigger: Rejects/drops back below falling EMA 9 with red candle confirmation (avoid oversold RSI <= 32)
         const isRejectionOrCross = (prevClose >= prevEma9) || (prevHigh >= prevEma9) || (currentHigh >= currentEma9);
-        const isValidDrop = isRejectionOrCross && (currentClose < currentEma9);
-        if (isNearResistance && isValidDrop && rsi < 54 && rsi > 22) {
+        const isValidDrop = isRejectionOrCross && (currentClose < currentEma9) && (currentClose < prevClose) && (currentEma9 < prevEma9);
+        if (isNearResistance && isValidDrop && rsi < 54 && rsi > 32) {
             return isBearishTrend ? "SELL (EMA Pullback)" : "SELL (Momentum Pullback)";
         }
     }
