@@ -480,6 +480,9 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
       timeScale: { 
         timeVisible: true, 
         secondsVisible: false,
+        barSpacing: 12,
+        minBarSpacing: 4,
+        rightOffset: 5,
         tickMarkFormatter: (time: any, tickMarkType: any) => {
           let date: Date;
           if (typeof time === "number") {
@@ -824,7 +827,14 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
 
       if (chartRef.current) {
         setTimeout(() => {
-          if (chartRef.current) chartRef.current.timeScale().fitContent();
+          if (!chartRef.current) return;
+          const ts = chartRef.current.timeScale();
+          if (displayCandleData.length >= 35) {
+            ts.fitContent();
+          } else {
+            ts.applyOptions({ barSpacing: 12, rightOffset: 5 });
+            ts.scrollToRealTime();
+          }
         }, 50);
       }
 
