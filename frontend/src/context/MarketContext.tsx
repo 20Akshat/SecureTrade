@@ -130,6 +130,33 @@ function parseDteFromSymbol(symbol: string): number {
   return Math.max(0.001, diffMs / (1000 * 60 * 60 * 24));
 }
 
+function isSymbolExpiringToday(symbol: string): boolean {
+  if (!symbol) return false;
+  const parts = symbol.trim().split(/\s+/);
+  const typeIdx = parts.findIndex(p => p === "CE" || p === "PE");
+  if (typeIdx === -1) return false;
+
+  const rawDateStr = parts.slice(1, typeIdx - 1).join("").toUpperCase();
+  const match = rawDateStr.match(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/);
+  if (!match) return false;
+
+  const day = parseInt(match[1], 10);
+  const monthStr = match[2];
+  let year = parseInt(match[3], 10);
+  if (year < 100) year += 2000;
+
+  const months: Record<string, number> = {
+    JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
+    JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11
+  };
+  const month = months[monthStr];
+  if (month === undefined) return false;
+
+  const dNow = new Date();
+  const istNow = new Date(dNow.getTime() + dNow.getTimezoneOffset() * 60000 + 3600000 * 5.5);
+  return istNow.getFullYear() === year && istNow.getMonth() === month && istNow.getDate() === day;
+}
+
 function getExpiryDate(symbol: string): Date {
   const d = new Date();
   const utc = d.getTime() + (d.getTimezoneOffset() * 60000);
@@ -1438,14 +1465,17 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   targetHit = isBotTrade && pnlPercent >= maxTarget;
                 }
 
-                // 3:15 PM Auto Intraday Square-off check:
-                const nowTime = new Date();
-                const isSquareOffTime = (nowTime.getHours() > 15) || (nowTime.getHours() === 15 && nowTime.getMinutes() >= 15);
+                // Expiry-Day Only Auto Square-off check (3:28 PM IST before 3:30 PM expiry close):
+                // Non-expiring contracts are NOT auto-sold so users can hold overnight.
+                const dNowSq = new Date();
+                const istSq = new Date(dNowSq.getTime() + dNowSq.getTimezoneOffset() * 60000 + 3600000 * 5.5);
+                const istTimeVal = istSq.getHours() * 100 + istSq.getMinutes();
+                const isSquareOffTime = isSymbolExpiringToday(t.symbol) && istTimeVal >= 1528;
 
                 if (targetHit || trailingSlHit || slHit || isSquareOffTime) {
                   const isTarget = targetHit;
                   const exitReason = isSquareOffTime && !targetHit && !trailingSlHit && !slHit
-                    ? "⏰ 3:15 PM Square-off"
+                    ? "⏰ 3:30 PM Expiry Square-off"
                     : trailingSlHit
                       ? "🛡️ Trailing SL"
                       : isTarget
@@ -1606,11 +1636,11 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 let targetHit = false;
                 let slHit = false;
 
-                // 🕒 3:30 PM (15:30 IST) Expiry Auto Square-off
+                // 🕒 3:30 PM (15:30 IST) Expiry-Day Only Auto Square-off
                 const dNow = new Date();
                 const utcNow = dNow.getTime() + (dNow.getTimezoneOffset() * 60000);
                 const todayIST = new Date(utcNow + (3600000 * 5.5));
-                const is330Pm = (todayIST.getHours() * 100 + todayIST.getMinutes()) >= 1530;
+                const is330Pm = isSymbolExpiringToday(b.zhEntrySymbol) && (todayIST.getHours() * 100 + todayIST.getMinutes()) >= 1530;
 
                 // Both CE and PE are bought options, so Target is upward and SL is downward
                 if (userTargetPrice && userTargetPrice > 0) {
