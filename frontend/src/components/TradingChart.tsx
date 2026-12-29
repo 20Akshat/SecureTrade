@@ -352,9 +352,20 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
     let active = true;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const loadHistoricalCandles = async () => {
+    const loadHistoricalCandles = async (fastAttempt = 1) => {
+      const storageKey = `st_real_candles_${activeSymbol}_${timeframe}_${range}`;
       try {
-        const res = await fetch(`https://securetrade-n3qh.onrender.com/api/historical-candles?symbol=${encodeURIComponent(activeSymbol)}&timeframe=${timeframe}&range=${range}`);
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
+        let res: Response;
+        try {
+          res = await fetch(
+            `https://securetrade-n3qh.onrender.com/api/historical-candles?symbol=${encodeURIComponent(activeSymbol)}&timeframe=${timeframe}&range=${range}`,
+            { signal: controller.signal }
+          );
+        } finally {
+          clearTimeout(timeoutId);
+        }
         if (!res.ok) throw new Error(`API request failed (${res.status})`);
         const data = await res.json();
         if (active && data && Array.isArray(data) && data.length > 0) {
@@ -373,6 +384,9 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
           }
           const formatted = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
           if (formatted.length === 0) throw new Error("No valid historical candles");
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(formatted.slice(-300)));
+          } catch {}
           setChartData({
             candleData: formatted,
             symbol: activeSymbol,
@@ -384,13 +398,42 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
           throw new Error("Empty historical data");
         }
       } catch (err) {
-        console.warn("⚠️ API historical candles fetch failed:", err);
+        console.warn(`⚠️ API historical candles fetch failed (attempt ${fastAttempt}):`, err);
+        if (!active) return;
+        // Quick retry once before falling back so transient network/rate-limit spikes don't flash mock candles
+        if (fastAttempt < 2) {
+          retryTimer = setTimeout(() => {
+            if (active) loadHistoricalCandles(fastAttempt + 1);
+          }, 1200);
+          return;
+        }
         const latest = chartDataStateRef.current;
         // 🛡️ Do NOT overwrite already valid real chart data with mock random data!
         if (latest && !latest.isMock && latest.symbol === activeSymbol && latest.timeframe === timeframe && latest.range === range) {
           console.log("🛡️ Keeping existing real chart candles instead of falling back to mock.");
           return;
         }
+        // Try last known real candles from localStorage before resorting to mock
+        try {
+          const cachedRaw = localStorage.getItem(storageKey);
+          if (cachedRaw) {
+            const cachedCandles = JSON.parse(cachedRaw);
+            if (Array.isArray(cachedCandles) && cachedCandles.length > 0) {
+              setChartData({
+                candleData: cachedCandles,
+                symbol: activeSymbol,
+                timeframe,
+                range,
+                isMock: false
+              });
+              retryTimer = setTimeout(() => {
+                if (active) loadHistoricalCandles(2);
+              }, 5000);
+              return;
+            }
+          }
+        } catch {}
+
         const intervalSeconds = range === "1M" ? 86400 : timeframe * 60;
         const mock = generateHistoricalData(activeSymbol, currentPrice, intervalSeconds, range);
         if (active) {
@@ -406,10 +449,10 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
             range,
             isMock: true
           });
-          // Automatically retry real candles after 10s so a transient outage self-heals
+          // Automatically retry real candles after 5s so a transient outage self-heals
           retryTimer = setTimeout(() => {
-            if (active) loadHistoricalCandles();
-          }, 10000);
+            if (active) loadHistoricalCandles(2);
+          }, 5000);
         }
       }
     };
