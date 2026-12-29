@@ -4368,6 +4368,22 @@ const globalUpdateInterval = setInterval(async () => {
                         signalMorning = "SELL (Morning Strong ORB)";
                     }
                 }
+
+                // Wide-Range Morning Reversal: when 9:15 candle is abnormally wide (>= 2x ATR),
+                // capture confirmed inside-range EMA3/EMA9 reversals instead of waiting for distant High/Low break.
+                const openingRange = curState.firstCandle1mHigh - curState.firstCandle1mLow;
+                if (signalMorning === "WAIT" && openingRange >= (2.0 * atr1m)) {
+                    const lastCandle1m = curState.candles1m[curState.candles1m.length - 1];
+                    const minRevSpread = symbol === "NIFTY50" ? 3 : (symbol === "BANKNIFTY" ? 12 : 8);
+                    const isGreenAboveEma9 = lastCandle1m && lastCandle1m.close > lastCandle1m.open && lastCandle1m.close > ema9;
+                    const isRedBelowEma9 = lastCandle1m && lastCandle1m.close < lastCandle1m.open && lastCandle1m.close < ema9;
+
+                    if (isGreenAboveEma9 && price > ema9 && (ema3 - ema9) >= minRevSpread && rsi1m >= 56 && rsi1m <= 74) {
+                        signalMorning = "BUY (Morning Reversal)";
+                    } else if (isRedBelowEma9 && price < ema9 && (ema9 - ema3) >= minRevSpread && rsi1m <= 44 && rsi1m >= 26) {
+                        signalMorning = "SELL (Morning Reversal)";
+                    }
+                }
             }
         }
         curState.lastSignalMorning = signalMorning;
