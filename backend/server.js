@@ -3487,7 +3487,8 @@ function detectSidewaysMarket(prices, candles) {
     // - Tight EMA9/EMA21 spread with low 6-bar efficiency means tangled EMAs
     const currentClose = prices[prices.length - 1];
     const priceBreakoutAtr = Math.abs(currentClose - ema21) / activeAtr;
-    const isBreakoutExpansion = priceBreakoutAtr >= 1.1 && emaSpreadAtr >= 0.12;
+    const recentMoveAtr = prices.length >= 4 ? (Math.abs(currentClose - prices[prices.length - 4]) / activeAtr) : 0;
+    const isBreakoutExpansion = (priceBreakoutAtr >= 1.1 && emaSpreadAtr >= 0.12) || priceBreakoutAtr >= 1.35 || (recentMoveAtr >= 1.5 && priceBreakoutAtr >= 0.8);
     const strongDirectionalMove = (er10 >= 0.45 && adx >= 17) || isBreakoutExpansion;
     const weakTrend = !strongDirectionalMove && (adx < 18 || (adx < 23 && er10 < 0.38));
     const tangledChop = !strongDirectionalMove && adx < 25 && emaSpreadAtr < 0.30 && er6 < 0.45;
