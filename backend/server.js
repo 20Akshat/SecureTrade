@@ -4341,10 +4341,10 @@ const globalUpdateInterval = setInterval(async () => {
                 const rsi1m = calculateRSI(liveHistory1m);
                 const defaultAtr1m = symbol === "NIFTY50" ? 12 : (symbol === "BANKNIFTY" ? 30 : 40);
                 const atr1m = calculateATR(curState.candles1m || [], 14) || defaultAtr1m;
-                const maxExt = 2.5 * atr1m;
+                const maxExt = 4.0 * atr1m;
 
-                const notOverextendedCE = price <= (curState.firstCandle1mHigh + maxExt) && rsi1m <= 74;
-                const notOverextendedPE = price >= (curState.firstCandle1mLow - maxExt) && rsi1m >= 26;
+                const notOverextendedCE = price <= (curState.firstCandle1mHigh + maxExt) && rsi1m <= 88;
+                const notOverextendedPE = price >= (curState.firstCandle1mLow - maxExt) && rsi1m >= 12;
 
                 if (symbol === "NIFTY50") {
                     // Nifty50: 1-min Breakout with RSI momentum & anti-exhaustion guard
@@ -4378,9 +4378,9 @@ const globalUpdateInterval = setInterval(async () => {
                     const isGreenAboveEma9 = lastCandle1m && lastCandle1m.close > lastCandle1m.open && lastCandle1m.close > ema9;
                     const isRedBelowEma9 = lastCandle1m && lastCandle1m.close < lastCandle1m.open && lastCandle1m.close < ema9;
 
-                    if (isGreenAboveEma9 && price > ema9 && (ema3 - ema9) >= minRevSpread && rsi1m >= 56 && rsi1m <= 74) {
+                    if (isGreenAboveEma9 && price > ema9 && (ema3 - ema9) >= minRevSpread && rsi1m >= 54 && rsi1m <= 85) {
                         signalMorning = "BUY (Morning Reversal)";
-                    } else if (isRedBelowEma9 && price < ema9 && (ema9 - ema3) >= minRevSpread && rsi1m <= 44 && rsi1m >= 26) {
+                    } else if (isRedBelowEma9 && price < ema9 && (ema9 - ema3) >= minRevSpread && rsi1m <= 46 && rsi1m >= 15) {
                         signalMorning = "SELL (Morning Reversal)";
                     }
                 }
