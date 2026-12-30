@@ -1902,11 +1902,12 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               if (isMorningWindow) {
                 activeStrategy = "morning_open";
               } else if (b.strategyMode === "auto") {
-                // Auto mode combines EMA Pullback (gainz) with Trend Rider / Crossover fallback
-                // so linear breakouts without a pullback are not missed.
+                // Auto mode combines EMA Pullback (gainz), Trend Rider / Crossover, and 5EMA Reversion/Breakout
+                // so fast reversals and linear breakouts without a slow EMA9/21 cross are not missed.
                 const hasGainzSignal = (activeSymbolData.signalGainz || "").includes("BUY") || (activeSymbolData.signalGainz || "").includes("SELL");
                 const hasTrendSignal = (activeSymbolData.signal || "").includes("BUY") || (activeSymbolData.signal || "").includes("SELL");
-                activeStrategy = hasGainzSignal ? "gainz" : (hasTrendSignal ? "crossover" : "gainz");
+                const has5EmaSignal = (activeSymbolData.signal5ema || "").includes("BUY") || (activeSymbolData.signal5ema || "").includes("SELL");
+                activeStrategy = hasGainzSignal ? "gainz" : (hasTrendSignal ? "crossover" : (has5EmaSignal ? "5ema" : "gainz"));
               } else {
                 activeStrategy = b.strategyMode as any;
               }

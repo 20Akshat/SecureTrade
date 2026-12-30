@@ -3567,6 +3567,23 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
         }
     }
 
+    // Fast EMA20/21 Structural Break: catches sharp reversals before slow EMA9/EMA21 cross completes
+    const fastBullBreak = (prevClose <= currentEma20 || prevClose <= currentEma21) &&
+                          (currentClose > currentEma20 && currentClose > currentEma21 && currentClose > currentEma9) &&
+                          (currentClose > prevClose) && (currentEma9 > prevEma9) &&
+                          (rsi >= 53 && rsi <= 66);
+    if (fastBullBreak) {
+        return "BUY (Fast EMA20 Break)";
+    }
+
+    const fastBearBreak = (prevClose >= currentEma20 || prevClose >= currentEma21) &&
+                          (currentClose < currentEma20 && currentClose < currentEma21 && currentClose < currentEma9) &&
+                          (currentClose < prevClose) && (currentEma9 < prevEma9) &&
+                          (rsi <= 47 && rsi >= 34);
+    if (fastBearBreak) {
+        return "SELL (Fast EMA20 Break)";
+    }
+
     return "WAIT";
 }
 
