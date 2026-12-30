@@ -4312,26 +4312,21 @@ const globalUpdateInterval = setInterval(async () => {
         const isMorningWindow = open && timeVal >= 915 && timeVal <= 1000;
         
         if (isMorningWindow && curState.candles1m && curState.candles1m.length >= 1) {
-            if (curState.firstCandle1mHigh === null) {
+            // Wait until 09:16 IST so the 09:15-09:16 1-min candle is actually complete
+            // (live builder stamps completed candle at 09:16:00; Angel One API stamps it at 09:15).
+            if (curState.firstCandle1mHigh === null && timeVal >= 916) {
                 const todayPrefix = ist.toISOString().split('T')[0]; // e.g. "2026-07-15"
-                const targetTimeStr = `${todayPrefix}T09:15`;
-                
-                const targetCandle = curState.candles1m.find(c => c.time && c.time.startsWith(targetTimeStr));
-                
-                if (targetCandle) {
-                    curState.firstCandle1mHigh = targetCandle.high;
-                    curState.firstCandle1mLow = targetCandle.low;
-                    console.log(`[Morning Scalper] ${symbol} Range set successfully: High = ${curState.firstCandle1mHigh}, Low = ${curState.firstCandle1mLow} (Time: ${targetCandle.time})`);
+                const candle0916 = curState.candles1m.find(c => c.time && c.time.startsWith(`${todayPrefix}T09:16`));
+                const candle0915 = curState.candles1m.find(c => c.time && c.time.startsWith(`${todayPrefix}T09:15`));
+                const todayCandles = curState.candles1m.filter(c => c.time && c.time.startsWith(todayPrefix));
+                const chosen = candle0916 || (todayCandles.length > 1 ? todayCandles[1] : candle0915) || todayCandles[0];
+
+                if (chosen) {
+                    curState.firstCandle1mHigh = chosen.high;
+                    curState.firstCandle1mLow = chosen.low;
+                    console.log(`[Morning Scalper] ${symbol} Range set: High = ${curState.firstCandle1mHigh}, Low = ${curState.firstCandle1mLow} (Time: ${chosen.time})`);
                 } else {
-                    const todayCandles = curState.candles1m.filter(c => c.time && c.time.startsWith(todayPrefix));
-                    if (todayCandles.length > 0) {
-                        const firstToday = todayCandles[0];
-                        curState.firstCandle1mHigh = firstToday.high;
-                        curState.firstCandle1mLow = firstToday.low;
-                        console.log(`[Morning Scalper] ${symbol} Range set using first available candle of today: High = ${curState.firstCandle1mHigh}, Low = ${curState.firstCandle1mLow} (Time: ${firstToday.time})`);
-                    } else {
-                        console.log(`[Morning Scalper] ${symbol} Waiting for today's first 9:15 candle to arrive...`);
-                    }
+                    console.log(`[Morning Scalper] ${symbol} Waiting for today's first 9:15 candle to complete...`);
                 }
             }
             
@@ -4342,20 +4337,16 @@ const globalUpdateInterval = setInterval(async () => {
                 const rsi1m = calculateRSI(liveHistory1m);
                 const defaultAtr1m = symbol === "NIFTY50" ? 12 : (symbol === "BANKNIFTY" ? 30 : 40);
                 const atr1m = calculateATR(curState.candles1m || [], 14) || defaultAtr1m;
-                const maxExt = 4.0 * atr1m;
-
-                const notOverextendedCE = price <= (curState.firstCandle1mHigh + maxExt) && rsi1m <= 88;
-                const notOverextendedPE = price >= (curState.firstCandle1mLow - maxExt) && rsi1m >= 12;
 
                 if (symbol === "NIFTY50") {
-                    // Nifty50: 1-min Breakout with RSI momentum & anti-exhaustion guard
-                    if (price > curState.firstCandle1mHigh && ema3 > ema9 && rsi1m >= 52 && notOverextendedCE) {
+                    // Nifty50: 1-min ORB Breakout with EMA3/EMA9 + RSI momentum
+                    if (price > curState.firstCandle1mHigh && ema3 > ema9 && rsi1m >= 52) {
                         signalMorning = "BUY (Morning ORB)";
-                    } else if (price < curState.firstCandle1mLow && ema3 < ema9 && rsi1m <= 48 && notOverextendedPE) {
+                    } else if (price < curState.firstCandle1mLow && ema3 < ema9 && rsi1m <= 48) {
                         signalMorning = "SELL (Morning ORB)";
                     }
                 } else if (symbol === "BANKNIFTY" || symbol === "SENSEX") {
-                    // Bank Nifty & Sensex: Strong signals only (Body Close + RSI + EMA Spread + anti-exhaustion)
+                    // Bank Nifty & Sensex: Strong signals only (Body Close + RSI + EMA Spread)
                     const lastCandle1m = curState.candles1m[curState.candles1m.length - 1];
                     const minEmaSpread = symbol === "BANKNIFTY" ? 15 : 6;
                     
@@ -4363,9 +4354,9 @@ const globalUpdateInterval = setInterval(async () => {
                     const isBodyClosePE = lastCandle1m && lastCandle1m.close < curState.firstCandle1mLow;
                     const isSpreadValid = Math.abs(ema3 - ema9) >= minEmaSpread;
                     
-                    if (isBodyCloseCE && ema3 > ema9 && rsi1m >= 55 && isSpreadValid && notOverextendedCE) {
+                    if (isBodyCloseCE && ema3 > ema9 && rsi1m >= 55 && isSpreadValid) {
                         signalMorning = "BUY (Morning Strong ORB)";
-                    } else if (isBodyClosePE && ema3 < ema9 && rsi1m <= 45 && isSpreadValid && notOverextendedPE) {
+                    } else if (isBodyClosePE && ema3 < ema9 && rsi1m <= 45 && isSpreadValid) {
                         signalMorning = "SELL (Morning Strong ORB)";
                     }
                 }
@@ -4379,9 +4370,9 @@ const globalUpdateInterval = setInterval(async () => {
                     const isGreenAboveEma9 = lastCandle1m && lastCandle1m.close > lastCandle1m.open && lastCandle1m.close > ema9;
                     const isRedBelowEma9 = lastCandle1m && lastCandle1m.close < lastCandle1m.open && lastCandle1m.close < ema9;
 
-                    if (isGreenAboveEma9 && price > ema9 && (ema3 - ema9) >= minRevSpread && rsi1m >= 54 && rsi1m <= 85) {
+                    if (isGreenAboveEma9 && price > ema9 && (ema3 - ema9) >= minRevSpread && rsi1m >= 54) {
                         signalMorning = "BUY (Morning Reversal)";
-                    } else if (isRedBelowEma9 && price < ema9 && (ema9 - ema3) >= minRevSpread && rsi1m <= 46 && rsi1m >= 15) {
+                    } else if (isRedBelowEma9 && price < ema9 && (ema9 - ema3) >= minRevSpread && rsi1m <= 46) {
                         signalMorning = "SELL (Morning Reversal)";
                     }
                 }
