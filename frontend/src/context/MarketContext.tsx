@@ -1393,14 +1393,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 let trailingSlFloor: number | null = null;
                 let newStage = 0;
                 if (isBotTrade) {
-                  if (peakPnlPercent >= 30) {
-                    trailingSlFloor = peakPnlPercent - 10;
+                  if (peakPnlPercent >= 25) {
+                    trailingSlFloor = peakPnlPercent - 8;
                     newStage = 3;
-                  } else if (peakPnlPercent >= 20) {
-                    trailingSlFloor = 10;
+                  } else if (peakPnlPercent >= 16) {
+                    trailingSlFloor = 8;
                     newStage = 2;
-                  } else if (peakPnlPercent >= 12) {
-                    trailingSlFloor = 0;
+                  } else if (peakPnlPercent >= 8) {
+                    trailingSlFloor = 1;
                     newStage = 1;
                   }
 
@@ -1424,10 +1424,10 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                       if (t.id === 1) b.trailingStage1 = newStage;
                       else b.trailingStage2 = newStage;
                       const stageMsg = newStage === 1
-                        ? `Cost-to-Cost (0%)`
+                        ? `Breakeven+ (+1% Locked)`
                         : newStage === 2
-                          ? `+10% Profit Locked`
-                          : `Peak -10% Dynamic Trail`;
+                          ? `+8% Profit Locked`
+                          : `Peak -8% Dynamic Trail`;
                       setBotStatus(`🛡️ SL Trailed Automatically! ${t.symbol} SL moved to ₹${trailingSlPrice.toFixed(2)} (${stageMsg})`);
                       showBrowserNotification("SecureTrade: SL Trailed! 🛡️", `${t.symbol} SL auto-moved to ₹${trailingSlPrice.toFixed(2)} (${stageMsg})`);
                       playVoiceAlert("Stop loss trailed!");
@@ -1936,6 +1936,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               let currentReason = "";
 
               // Smart Recovery Filter: Stricter entry if last trade was a loss
+              // + Choppy-Hour Conviction Filter: 11:00-11:59 & 14:00-14:59 IST historically bleed in chop,
+              // so require ADX >= 22 and stronger RSI during those two windows.
               let isSignalValid = true;
               if (b.lastTradeWasLoss) {
                 if (isMAStrongBuy && rsi <= 54) {
@@ -1944,6 +1946,17 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 } else if (isMAStrongSell && rsi >= 46) {
                   isSignalValid = false;
                   console.log(`🛡️ [Smart Recovery] Filtered PE signal on ${symToScan} due to moderate RSI (${rsi.toFixed(1)} >= 46). Waiting for higher confidence.`);
+                }
+              }
+
+              const nowChopCheck = new Date();
+              const istChopHour = new Date(nowChopCheck.getTime() + nowChopCheck.getTimezoneOffset() * 60000 + 3600000 * 5.5).getHours();
+              const isChoppyHour = istChopHour === 11 || istChopHour === 14;
+              const liveAdx = Number(activeSymbolData.adx || 0);
+              if (isSignalValid && isChoppyHour && (isMAStrongBuy || isMAStrongSell)) {
+                if (liveAdx < 22 || (isMAStrongBuy && rsi < 55) || (isMAStrongSell && rsi > 45)) {
+                  isSignalValid = false;
+                  console.log(`🛡️ [Choppy-Hour Filter] Filtered ${symToScan} at ${istChopHour}:xx IST (ADX: ${liveAdx.toFixed(1)}, RSI: ${rsi.toFixed(1)}).`);
                 }
               }
 
