@@ -155,87 +155,109 @@ const activeTradesQueries = {};
 // Load & Index Angel One Scrip Master
 const scripMap = {};
 const scripMasterPath = require('path').join(__dirname, 'OpenAPIScripMaster.json');
+let isLoadingScripMaster = false;
 
 async function loadAndIndexScripMaster() {
-    let shouldDownload = false;
-    const fs = require('fs');
-    if (!fs.existsSync(scripMasterPath)) {
-        shouldDownload = true;
-    } else {
-        try {
-            const stats = fs.statSync(scripMasterPath);
-            const ageInHours = (Date.now() - stats.mtimeMs) / (1000 * 60 * 60);
-            if (ageInHours > 24 || stats.size < 1024 * 1024) {
+    if (isLoadingScripMaster) return;
+    isLoadingScripMaster = true;
+    try {
+        let shouldDownload = false;
+        const fs = require('fs');
+        if (!fs.existsSync(scripMasterPath)) {
+            shouldDownload = true;
+        } else {
+            try {
+                const stats = fs.statSync(scripMasterPath);
+                const ageInHours = (Date.now() - stats.mtimeMs) / (1000 * 60 * 60);
+                if (ageInHours > 24 || stats.size < 1024 * 1024) {
+                    shouldDownload = true;
+                }
+            } catch {
                 shouldDownload = true;
             }
-        } catch {
-            shouldDownload = true;
         }
-    }
 
-    if (shouldDownload) {
-        console.log("⏳ Scrip master is missing or older than 24 hours. Downloading latest version from Angel One...");
-        try {
-            await new Promise((resolve, reject) => {
-                const https = require('https');
-                const file = fs.createWriteStream(scripMasterPath);
-                
-                file.on('error', (err) => {
-                    file.close();
-                    fs.unlink(scripMasterPath, () => {});
-                    reject(err);
-                });
+        if (shouldDownload) {
+            console.log("⏳ Scrip master is missing or older than 24 hours. Downloading latest version from Angel One...");
+            try {
+                await new Promise((resolve, reject) => {
+                    const https = require('https');
+                    const tmpPath = `${scripMasterPath}.tmp`;
+                    const file = fs.createWriteStream(tmpPath);
 
-                const req = https.get('https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json', (response) => {
-                    if (response.statusCode !== 200) {
-                        file.close();
-                        fs.unlink(scripMasterPath, () => {});
-                        return reject(new Error(`HTTP ${response.statusCode}`));
-                    }
-                    response.pipe(file);
-                    file.on('finish', () => {
-                        file.close();
-                        resolve();
-                    });
-                });
-                
-                req.on('error', (err) => {
-                    file.close();
-                    fs.unlink(scripMasterPath, () => {});
-                    reject(err);
-                });
-            });
-            console.log("🎉 Latest Scrip master downloaded successfully!");
-        } catch (err) {
-            console.error("⚠️ Failed to download latest scrip master, attempting to use cached local version:", err.message);
-        }
-    }
-
-    if (fs.existsSync(scripMasterPath)) {
-        console.log("⏳ Indexing option contracts from OpenAPIScripMaster.json...");
-        try {
-            const scrips = JSON.parse(fs.readFileSync(scripMasterPath, 'utf8'));
-            let count = 0;
-            scrips.forEach(s => {
-                if (s.instrumenttype === 'OPTIDX' && (s.name === 'NIFTY' || s.name === 'BANKNIFTY' || s.name === 'SENSEX')) {
-                    const strikeVal = Math.round(parseFloat(s.strike) / 100);
-                    const optionType = s.symbol.endsWith('CE') ? 'CE' : 'PE';
-                    const key = `${s.name}_${s.expiry}_${strikeVal}_${optionType}`;
-                    scripMap[key] = {
-                        token: s.token,
-                        symbol: s.symbol,
-                        exch_seg: s.exch_seg,
-                        lotsize: Number(s.lotsize)
+                    const cleanup = (err) => {
+                        try { file.close(); } catch {}
+                        try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+                        reject(err);
                     };
-                    count++;
-                }
-            });
-            console.log(`✅ Indexed ${count} option contracts successfully!`);
-        } catch (err) {
-            console.error("❌ Failed to parse OpenAPIScripMaster.json:", err.message);
+
+                    file.on('error', cleanup);
+
+                    const req = https.get(
+                        'https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json',
+                        { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: 45000 },
+                        (response) => {
+                            if (response.statusCode !== 200) {
+                                return cleanup(new Error(`HTTP ${response.statusCode}`));
+                            }
+                            response.pipe(file);
+                            file.on('finish', () => {
+                                file.close(() => {
+                                    try {
+                                        fs.renameSync(tmpPath, scripMasterPath);
+                                        resolve();
+                                    } catch (e) {
+                                        cleanup(e);
+                                    }
+                                });
+                            });
+                        }
+                    );
+
+                    req.on('timeout', () => {
+                        req.destroy();
+                        cleanup(new Error('ScripMaster download timed out'));
+                    });
+                    req.on('error', cleanup);
+                });
+                console.log("🎉 Latest Scrip master downloaded successfully!");
+            } catch (err) {
+                console.error("⚠️ Failed to download latest scrip master:", err.message);
+            }
         }
-    } else {
-        console.error("❌ OpenAPIScripMaster.json not found in backend directory!");
+
+        if (fs.existsSync(scripMasterPath)) {
+            console.log("⏳ Indexing option contracts from OpenAPIScripMaster.json...");
+            try {
+                let raw = fs.readFileSync(scripMasterPath, 'utf8');
+                const scrips = JSON.parse(raw);
+                raw = null; // Free large string immediately for 512MB Render instances
+                let count = 0;
+                for (let i = 0; i < scrips.length; i++) {
+                    const s = scrips[i];
+                    if (s.instrumenttype === 'OPTIDX' && (s.name === 'NIFTY' || s.name === 'BANKNIFTY' || s.name === 'SENSEX')) {
+                        const strikeVal = Math.round(parseFloat(s.strike) / 100);
+                        const optionType = s.symbol.endsWith('CE') ? 'CE' : 'PE';
+                        const key = `${s.name}_${s.expiry}_${strikeVal}_${optionType}`;
+                        scripMap[key] = {
+                            token: s.token,
+                            symbol: s.symbol,
+                            exch_seg: s.exch_seg,
+                            lotsize: Number(s.lotsize)
+                        };
+                        count++;
+                    }
+                }
+                console.log(`✅ Indexed ${count} option contracts successfully!`);
+            } catch (err) {
+                console.error("❌ Failed to parse OpenAPIScripMaster.json:", err.message);
+                try { fs.unlinkSync(scripMasterPath); } catch {}
+            }
+        } else {
+            console.error("❌ OpenAPIScripMaster.json not found in backend directory!");
+        }
+    } finally {
+        isLoadingScripMaster = false;
     }
 }
 
@@ -262,6 +284,14 @@ function findScripItem(scripName, scripExpiry, strike, type) {
 
 // Start download and indexing on startup
 loadAndIndexScripMaster();
+
+// Fast retry every 20s if scripMap failed to populate at startup
+setInterval(() => {
+    if (Object.keys(scripMap).length === 0 && !isLoadingScripMaster) {
+        console.log("🔄 [ScripMaster Retry] scripMap is empty — retrying download & index...");
+        loadAndIndexScripMaster();
+    }
+}, 20 * 1000);
 
 // Check file age and update scrip master every 1 hour in the background
 setInterval(() => {
