@@ -4386,14 +4386,14 @@ const globalUpdateInterval = setInterval(async () => {
                 const lastCandle1m = curState.candles1m[curState.candles1m.length - 1];
                 const prevCandle1m = curState.candles1m[curState.candles1m.length - 2];
 
-                // Between 09:17-09:19, require extra conviction (higher RSI & EMA spread, non-sideways)
-                // so only genuine strong opening breakouts fire while random wicks are filtered out.
+                // Normal Morning ORB starts at 09:20+.
+                // Between 09:16-09:19, only fire on explosive opening momentum (RSI >= 62 / <= 38 + wide EMA3/EMA9 spread + !isSideways).
                 const isEarlyOpening = timeVal < 920;
-                const reqRsiBull = isEarlyOpening ? 58 : (symbol === "NIFTY50" ? 54 : 55);
-                const reqRsiBear = isEarlyOpening ? 42 : (symbol === "NIFTY50" ? 46 : 45);
+                const reqRsiBull = isEarlyOpening ? 62 : (symbol === "NIFTY50" ? 54 : 55);
+                const reqRsiBear = isEarlyOpening ? 38 : (symbol === "NIFTY50" ? 46 : 45);
                 const minEmaSpread = symbol === "BANKNIFTY"
-                    ? (isEarlyOpening ? 20 : 15)
-                    : (symbol === "SENSEX" ? (isEarlyOpening ? 10 : 6) : (isEarlyOpening ? 5 : 3));
+                    ? (isEarlyOpening ? 30 : 15)
+                    : (symbol === "SENSEX" ? (isEarlyOpening ? 18 : 6) : (isEarlyOpening ? 8 : 3));
 
                 const isBodyCloseCE = lastCandle1m && lastCandle1m.close > curState.firstCandle1mHigh;
                 const isBodyClosePE = lastCandle1m && lastCandle1m.close < curState.firstCandle1mLow;
