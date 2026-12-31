@@ -2324,7 +2324,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 }
 
                 let localTargetPct = activeStrategy === "morning_open"
-                  ? (activeSymbolData.targetPctMorning ?? 15)
+                  ? Math.max(35, activeSymbolData.targetPctMorning ?? 35)
                   : (activeStrategy === "5ema"
                      ? serverTargetPct
                      : (b.targetMode === "probability" ? atrTargetOptionPct : (symToScan === "BANKNIFTY" ? 60 : 50)));
