@@ -1693,17 +1693,21 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         let zhSignalFound = false;
         let normalSignalFound = false;
 
-        const isGlobalCooldownActive = (Date.now() - lastResolvedEntryTime.current) < 60000;
+        const isPostLossGlobalCooldown = b.lastTradeWasLoss && b.lastExitTime > 0 && (Date.now() - b.lastExitTime) < 300000;
+        const isGlobalCooldownActive = (Date.now() - lastResolvedEntryTime.current) < 60000 || isPostLossGlobalCooldown;
         const canRunSignalScan = (Date.now() - lastSignalScanTimeRef.current) >= 2500 && !isScanningSignalsRef.current;
 
-        // Daily Trailing Profit Lock check (resets automatically on new IST date)
+        // Daily Trailing Profit Lock & Daily Max Loss Guard (-₹3,000 auto-stop)
         syncDayProfitLock(b, getTodayIstDateStr());
-        if (openStatus && b.active && b.dayProfitLockTriggered) {
+        const isDailyLossLimitHit = b.dayRealizedPnl <= -3000;
+        if (openStatus && b.active && isDailyLossLimitHit) {
+          setBotStatus(`🛑 Daily Max Loss Limit (₹${b.dayRealizedPnl.toFixed(0)}) hit — Trading paused for today to protect capital.`);
+        } else if (openStatus && b.active && b.dayProfitLockTriggered) {
           setBotStatus(`🔒 Daily Profit Lock Active! Peak: ₹${b.dayPeakPnl.toFixed(0)} | Protected: ₹${b.dayRealizedPnl.toFixed(0)} — Trading paused for today.`);
         }
 
         // Only scan for signals and show popup alerts when the market is open and bot is active
-        if (openStatus && b.active && !b.dayProfitLockTriggered && !isGlobalCooldownActive && !b.waitingForUser && !b.cooldown && canRunSignalScan) {
+        if (openStatus && b.active && !isDailyLossLimitHit && !b.dayProfitLockTriggered && !isGlobalCooldownActive && !b.waitingForUser && !b.cooldown && canRunSignalScan) {
           isScanningSignalsRef.current = true;
           lastSignalScanTimeRef.current = Date.now();
           try {
@@ -1887,14 +1891,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               const dte = getDte(symToScan);
               const expiryDateForLabel = getExpiryDate(symToScan);
 
-              // Detect if current time is within 9:15 - 10:00 AM IST
+              // Detect if current time is within 9:20 - 10:00 AM IST (skip 09:15-09:20 opening whipsaw)
               const checkTime = () => {
                 const now = new Date();
                 const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
                 const ist = new Date(utc + (3600000 * 5.5));
                 const day = ist.getDay();
                 const timeVal = ist.getHours() * 100 + ist.getMinutes();
-                return day !== 0 && day !== 6 && timeVal >= 915 && timeVal <= 1000;
+                return day !== 0 && day !== 6 && timeVal >= 920 && timeVal <= 1000;
               };
               const isMorningWindow = checkTime();
 
