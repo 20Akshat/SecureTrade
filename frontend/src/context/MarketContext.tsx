@@ -1891,14 +1891,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               const dte = getDte(symToScan);
               const expiryDateForLabel = getExpiryDate(symToScan);
 
-              // Detect if current time is within 9:20 - 10:00 AM IST (skip 09:15-09:20 opening whipsaw)
+              // Detect if current time is within 9:17 - 10:00 AM IST
               const checkTime = () => {
                 const now = new Date();
                 const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
                 const ist = new Date(utc + (3600000 * 5.5));
                 const day = ist.getDay();
                 const timeVal = ist.getHours() * 100 + ist.getMinutes();
-                return day !== 0 && day !== 6 && timeVal >= 920 && timeVal <= 1000;
+                return day !== 0 && day !== 6 && timeVal >= 917 && timeVal <= 1000;
               };
               const isMorningWindow = checkTime();
 

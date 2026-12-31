@@ -4356,32 +4356,27 @@ const globalUpdateInterval = setInterval(async () => {
         const utc = d.getTime() + (d.getTimezoneOffset() * 60000);
         const ist = new Date(utc + (3600000 * 5.5));
         const timeVal = ist.getHours() * 100 + ist.getMinutes();
-        const isMorningWindow = open && timeVal >= 920 && timeVal <= 1000;
+        const isMorningWindow = open && timeVal >= 916 && timeVal <= 1000;
         
         if (isMorningWindow && curState.candles1m && curState.candles1m.length >= 1) {
-            // Wait until 09:20 IST so the first 5-minute opening whipsaw (09:15-09:20) settles,
-            // and lock the 09:15-09:20 opening range (high/low across those 1m bars).
-            if (curState.firstCandle1mHigh === null && timeVal >= 920) {
+            // Lock the first completed 1-min candle (09:15-09:16) once 09:16 arrives
+            if (curState.firstCandle1mHigh === null && timeVal >= 916) {
                 const todayPrefix = ist.toISOString().split('T')[0]; // e.g. "2026-07-15"
-                const todayOpeningCandles = curState.candles1m.filter(c => {
-                    if (!c.time || !c.time.startsWith(todayPrefix)) return false;
-                    const hhmm = parseInt(c.time.slice(11, 13) + c.time.slice(14, 16), 10);
-                    return hhmm >= 915 && hhmm <= 920;
-                });
-                const fallbackCandles = todayOpeningCandles.length > 0
-                    ? todayOpeningCandles
-                    : curState.candles1m.filter(c => c.time && c.time.startsWith(todayPrefix)).slice(0, 5);
+                const candle0916 = curState.candles1m.find(c => c.time && c.time.startsWith(`${todayPrefix}T09:16`));
+                const candle0915 = curState.candles1m.find(c => c.time && c.time.startsWith(`${todayPrefix}T09:15`));
+                const todayCandles = curState.candles1m.filter(c => c.time && c.time.startsWith(todayPrefix));
+                const chosen = candle0916 || (todayCandles.length > 1 ? todayCandles[1] : candle0915) || todayCandles[0];
 
-                if (fallbackCandles.length > 0) {
-                    curState.firstCandle1mHigh = Math.max(...fallbackCandles.map(c => c.high));
-                    curState.firstCandle1mLow = Math.min(...fallbackCandles.map(c => c.low));
-                    console.log(`[Morning Scalper] ${symbol} 5m Opening Range locked: High = ${curState.firstCandle1mHigh}, Low = ${curState.firstCandle1mLow} (${fallbackCandles.length} bars)`);
+                if (chosen) {
+                    curState.firstCandle1mHigh = chosen.high;
+                    curState.firstCandle1mLow = chosen.low;
+                    console.log(`[Morning Scalper] ${symbol} 1m Opening Range locked: High = ${curState.firstCandle1mHigh}, Low = ${curState.firstCandle1mLow} (Time: ${chosen.time})`);
                 } else {
-                    console.log(`[Morning Scalper] ${symbol} Waiting for 09:15-09:20 opening range...`);
+                    console.log(`[Morning Scalper] ${symbol} Waiting for today's first 9:15 candle to complete...`);
                 }
             }
             
-            if (curState.firstCandle1mHigh !== null && curState.history1m.length >= 9 && curState.candles1m.length >= 2) {
+            if (timeVal >= 917 && curState.firstCandle1mHigh !== null && curState.history1m.length >= 9 && curState.candles1m.length >= 2) {
                 const liveHistory1m = [...curState.history1m, price];
                 const ema3 = calculateEMA(liveHistory1m, 3);
                 const ema9 = calculateEMA(liveHistory1m, 9);
@@ -4391,34 +4386,30 @@ const globalUpdateInterval = setInterval(async () => {
                 const lastCandle1m = curState.candles1m[curState.candles1m.length - 1];
                 const prevCandle1m = curState.candles1m[curState.candles1m.length - 2];
 
-                if (symbol === "NIFTY50") {
-                    // Nifty50: Require 1m candle body close + EMA3/EMA9 spread >= 3 (no single-tick wicks)
-                    const isBodyCloseCE = lastCandle1m && lastCandle1m.close > curState.firstCandle1mHigh;
-                    const isBodyClosePE = lastCandle1m && lastCandle1m.close < curState.firstCandle1mLow;
-                    const isSpreadValid = Math.abs(ema3 - ema9) >= 3;
-                    if (isBodyCloseCE && ema3 > ema9 && rsi1m >= 54 && isSpreadValid) {
-                        signalMorning = "BUY (Morning ORB)";
-                    } else if (isBodyClosePE && ema3 < ema9 && rsi1m <= 46 && isSpreadValid) {
-                        signalMorning = "SELL (Morning ORB)";
-                    }
-                } else if (symbol === "BANKNIFTY" || symbol === "SENSEX") {
-                    // Bank Nifty & Sensex: Strong signals only (Body Close + RSI + EMA Spread)
-                    const minEmaSpread = symbol === "BANKNIFTY" ? 15 : 6;
-                    
-                    const isBodyCloseCE = lastCandle1m && lastCandle1m.close > curState.firstCandle1mHigh;
-                    const isBodyClosePE = lastCandle1m && lastCandle1m.close < curState.firstCandle1mLow;
-                    const isSpreadValid = Math.abs(ema3 - ema9) >= minEmaSpread;
-                    
-                    if (isBodyCloseCE && ema3 > ema9 && rsi1m >= 55 && isSpreadValid) {
-                        signalMorning = "BUY (Morning Strong ORB)";
-                    } else if (isBodyClosePE && ema3 < ema9 && rsi1m <= 45 && isSpreadValid) {
-                        signalMorning = "SELL (Morning Strong ORB)";
+                // Between 09:17-09:19, require extra conviction (higher RSI & EMA spread, non-sideways)
+                // so only genuine strong opening breakouts fire while random wicks are filtered out.
+                const isEarlyOpening = timeVal < 920;
+                const reqRsiBull = isEarlyOpening ? 58 : (symbol === "NIFTY50" ? 54 : 55);
+                const reqRsiBear = isEarlyOpening ? 42 : (symbol === "NIFTY50" ? 46 : 45);
+                const minEmaSpread = symbol === "BANKNIFTY"
+                    ? (isEarlyOpening ? 20 : 15)
+                    : (symbol === "SENSEX" ? (isEarlyOpening ? 10 : 6) : (isEarlyOpening ? 5 : 3));
+
+                const isBodyCloseCE = lastCandle1m && lastCandle1m.close > curState.firstCandle1mHigh;
+                const isBodyClosePE = lastCandle1m && lastCandle1m.close < curState.firstCandle1mLow;
+                const isSpreadValid = Math.abs(ema3 - ema9) >= minEmaSpread;
+
+                if ((!isEarlyOpening || !regime.isSideways)) {
+                    if (isBodyCloseCE && ema3 > ema9 && rsi1m >= reqRsiBull && isSpreadValid) {
+                        signalMorning = symbol === "NIFTY50" ? "BUY (Morning ORB)" : "BUY (Morning Strong ORB)";
+                    } else if (isBodyClosePE && ema3 < ema9 && rsi1m <= reqRsiBear && isSpreadValid) {
+                        signalMorning = symbol === "NIFTY50" ? "SELL (Morning ORB)" : "SELL (Morning Strong ORB)";
                     }
                 }
 
-                // Wide-Range Morning Reversal: require 2 consecutive 1m closes beyond EMA9 (not in sideways chop)
+                // Wide-Range Morning Reversal (09:20+ only): require 2 consecutive 1m closes beyond EMA9 (not in sideways chop)
                 const openingRange = curState.firstCandle1mHigh - curState.firstCandle1mLow;
-                if (signalMorning === "WAIT" && !regime.isSideways && openingRange >= (2.0 * atr1m)) {
+                if (signalMorning === "WAIT" && !isEarlyOpening && !regime.isSideways && openingRange >= (2.0 * atr1m)) {
                     const minRevSpread = symbol === "NIFTY50" ? 4 : (symbol === "BANKNIFTY" ? 14 : 10);
                     const twoGreenAboveEma9 = lastCandle1m && prevCandle1m &&
                         lastCandle1m.close > lastCandle1m.open && lastCandle1m.close > ema9 &&
