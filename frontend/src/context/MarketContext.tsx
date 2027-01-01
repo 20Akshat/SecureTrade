@@ -780,17 +780,20 @@ export function MarketProvider({ children }: { children: ReactNode }) {
             b.targetPct = targetPct;
             b.slPct = slPct;
             b.hasNotified15MinAction = false;
+            b.maxPremium1 = finalPrice;
+            b.trailingStage1 = 0;
 
             try {
-              setActiveLimits(prev => ({
-                ...prev,
-                [b.entrySymbol]: {
-                  sl: parseFloat(stopLossPrice.toFixed(2)),
-                  target: parseFloat(targetPrice.toFixed(2)),
-                  targetActive: true,
-                  qty: b.maxLots * config.lotSize
-                }
-              }));
+              const newLim = {
+                sl: parseFloat(stopLossPrice.toFixed(2)),
+                target: parseFloat(targetPrice.toFixed(2)),
+                targetActive: true,
+                qty: b.maxLots * config.lotSize
+              };
+              const existingLimits = JSON.parse(localStorage.getItem("st_active_limits") || "{}");
+              existingLimits[b.entrySymbol] = newLim;
+              localStorage.setItem("st_active_limits", JSON.stringify(existingLimits));
+              setActiveLimits({ ...existingLimits });
             } catch {}
 
             if (selectedSymbol === b.entrySymbol) {
@@ -1032,6 +1035,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         b.isShort = pos1.symbol.endsWith("PE");
         b.hasRecommendedSquareOff = false;
         b.hasRecommendedAveraging = false;
+        b.maxPremium1 = pos1.averagePrice;
+        b.trailingStage1 = 0;
 
         const finalTargetPct = botSymbol.includes("BANKNIFTY") ? 25 : 20;
         const finalSlPct = botSymbol.includes("BANKNIFTY") ? 15 : 15;
