@@ -741,17 +741,20 @@ export function MarketProvider({ children }: { children: ReactNode }) {
             b.hasNotified15MinAction2 = false;
             b.hasRecommendedSquareOff2 = false;
             b.hasRecommendedAveraging2 = false;
+            b.maxPremium2 = finalPrice;
+            b.trailingStage2 = 0;
 
             try {
-              setActiveLimits(prev => ({
-                ...prev,
-                [b.entrySymbol2]: {
-                  sl: parseFloat(stopLossPrice.toFixed(2)),
-                  target: parseFloat(targetPrice.toFixed(2)),
-                  targetActive: true,
-                  qty: b.maxLots2 * config.lotSize
-                }
-              }));
+              const newLim2 = {
+                sl: parseFloat(stopLossPrice.toFixed(2)),
+                target: parseFloat(targetPrice.toFixed(2)),
+                targetActive: true,
+                qty: b.maxLots2 * config.lotSize
+              };
+              const existingLimits2 = JSON.parse(localStorage.getItem("st_active_limits") || "{}");
+              existingLimits2[b.entrySymbol2] = newLim2;
+              localStorage.setItem("st_active_limits", JSON.stringify(existingLimits2));
+              setActiveLimits({ ...existingLimits2 });
             } catch {}
 
             if (selectedSymbol === b.entrySymbol2) {
@@ -1112,6 +1115,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         b.isShort2 = pos2.symbol.endsWith("PE");
         b.hasRecommendedSquareOff2 = false;
         b.hasRecommendedAveraging2 = false;
+        b.maxPremium2 = pos2.averagePrice;
+        b.trailingStage2 = 0;
 
         const finalTargetPct2 = botSymbol2.includes("BANKNIFTY") ? 25 : 20;
         const finalSlPct2 = botSymbol2.includes("BANKNIFTY") ? 15 : 15;
@@ -1507,6 +1512,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   const rupeePnl = (currentPremium - t.entryPrice) * exitedQty;
 
                   await closePosition();
+                  try {
+                    const storedLims = JSON.parse(localStorage.getItem("st_active_limits") || "{}");
+                    if (storedLims[t.symbol]) {
+                      delete storedLims[t.symbol];
+                      localStorage.setItem("st_active_limits", JSON.stringify(storedLims));
+                      setActiveLimits({ ...storedLims });
+                    }
+                  } catch {}
                   setBotNotification(null);
                   b.lastTradedSymbol = getIndexAndDirection(t.symbol);
                   b.lastExitTime = Date.now();
@@ -1672,6 +1685,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   b.zhEntryPrice = 0;
 
                   await closePosition();
+                  try {
+                    const storedLims = JSON.parse(localStorage.getItem("st_active_limits") || "{}");
+                    if (storedLims[savedZhSymbol]) {
+                      delete storedLims[savedZhSymbol];
+                      localStorage.setItem("st_active_limits", JSON.stringify(storedLims));
+                      setActiveLimits({ ...storedLims });
+                    }
+                  } catch {}
                   b.lastTradedSymbol = getIndexAndDirection(savedZhSymbol);
                   b.lastExitTime = Date.now();
                   b.lastTradeWasLoss = pnlPercent < 0;
