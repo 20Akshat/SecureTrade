@@ -3614,6 +3614,18 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
         return "SELL (Fast EMA20 Break)";
     }
 
+    // Strong Trend Continuation: catches clean linear moves (high ER6 + ADX) without waiting for an EMA9 touch
+    const adxVal = calculateADX(candles, 14);
+    const er6Val = calculateEfficiencyRatio(prices, 6);
+    if (adxVal >= 25 && er6Val >= 0.65) {
+        if (currentEma9 > currentEma21 && currentEma9 > prevEma9 && currentClose > currentEma9 && currentClose > prevClose && rsi >= 55 && rsi <= 72) {
+            return "BUY (Trend Continuation)";
+        }
+        if (currentEma9 < currentEma21 && currentEma9 < prevEma9 && currentClose < currentEma9 && currentClose < prevClose && rsi <= 45 && rsi >= 28) {
+            return "SELL (Trend Continuation)";
+        }
+    }
+
     return "WAIT";
 }
 
